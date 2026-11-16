@@ -1,9 +1,8 @@
 import { Repository } from 'typeorm';
+import { GuestPurgeStatsService } from './guest-purge-stats.service';
 import { RedisClientType } from 'redis';
 import { User } from '../../user/entity/user.entity';
-export declare const DEFAULT_INACTIVE_MONTHS = 3;
-export declare const MIN_INACTIVE_MONTHS = 2;
-export declare const MAX_INACTIVE_MONTHS = 60;
+export { DEFAULT_INACTIVE_MONTHS, MIN_INACTIVE_MONTHS, MAX_INACTIVE_MONTHS } from './guest-purge-policy';
 export declare const DEFAULT_BATCH_SIZE = 200;
 export declare const DEFAULT_MAX_PER_RUN = 5000;
 export interface GuestPurgeOptions {
@@ -58,8 +57,9 @@ export declare function isGuestPurgeResult(value: GuestPurgeResult | GuestPurgeP
 export declare class GuestRetentionService {
     private readonly userRepo;
     private readonly redisClient;
+    private readonly purgeStats;
     private readonly logger;
-    constructor(userRepo: Repository<User>, redisClient: RedisClientType | null);
+    constructor(userRepo: Repository<User>, redisClient: RedisClientType | null, purgeStats: GuestPurgeStatsService);
     scheduledPurge(): Promise<void>;
     preview(options?: GuestPurgeOptions): Promise<GuestPurgePreview>;
     purge(options?: GuestPurgeOptions): Promise<GuestPurgeResult | GuestPurgePreview>;

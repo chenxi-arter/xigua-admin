@@ -22,6 +22,7 @@ const watch_log_entity_1 = require("../../video/entity/watch-log.entity");
 const user_online_daily_entity_1 = require("../../user/entity/user-online-daily.entity");
 const redis_module_1 = require("../../core/redis/redis.module");
 const admin_jwt_auth_guard_1 = require("../guards/admin-jwt-auth.guard");
+const guest_purge_stats_service_1 = require("../services/guest-purge-stats.service");
 const guest_retention_service_1 = require("../services/guest-retention.service");
 let AdminUsersController = class AdminUsersController {
     userRepo;
@@ -30,13 +31,15 @@ let AdminUsersController = class AdminUsersController {
     onlineDailyRepo;
     redisClient;
     guestRetentionService;
-    constructor(userRepo, refreshTokenRepo, watchLogRepo, onlineDailyRepo, redisClient, guestRetentionService) {
+    purgeStats;
+    constructor(userRepo, refreshTokenRepo, watchLogRepo, onlineDailyRepo, redisClient, guestRetentionService, purgeStats) {
         this.userRepo = userRepo;
         this.refreshTokenRepo = refreshTokenRepo;
         this.watchLogRepo = watchLogRepo;
         this.onlineDailyRepo = onlineDailyRepo;
         this.redisClient = redisClient;
         this.guestRetentionService = guestRetentionService;
+        this.purgeStats = purgeStats;
     }
     async list(page = 1, size = 20, startDate, endDate, createdStartDate, createdEndDate, loginCount, minLoginCount, maxLoginCount, watchDurationRange, minWatchMinutes, maxWatchMinutes, onlineDurationRange, minOnlineMinutes, maxOnlineMinutes, minOnlineDays, maxOnlineDays, isPwa) {
         const take = Math.max(Number(size) || 20, 1);
@@ -235,6 +238,9 @@ let AdminUsersController = class AdminUsersController {
             };
         });
         return { total, items, page: currentPage, size: take };
+    }
+    async guestPurgeStats(startDate, endDate) {
+        return this.purgeStats.getDailyStats(startDate, endDate);
     }
     async previewGuestPurge(inactiveMonths) {
         return this.guestRetentionService.preview({
@@ -624,6 +630,14 @@ __decorate([
     __metadata("design:returntype", Promise)
 ], AdminUsersController.prototype, "list", null);
 __decorate([
+    (0, common_1.Get)('guest-purge/stats'),
+    __param(0, (0, common_1.Query)('startDate')),
+    __param(1, (0, common_1.Query)('endDate')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:returntype", Promise)
+], AdminUsersController.prototype, "guestPurgeStats", null);
+__decorate([
     (0, common_1.Get)('guest-purge/preview'),
     __param(0, (0, common_1.Query)('inactiveMonths')),
     __metadata("design:type", Function),
@@ -697,6 +711,7 @@ exports.AdminUsersController = AdminUsersController = __decorate([
     __metadata("design:paramtypes", [typeorm_2.Repository,
         typeorm_2.Repository,
         typeorm_2.Repository,
-        typeorm_2.Repository, Object, guest_retention_service_1.GuestRetentionService])
+        typeorm_2.Repository, Object, guest_retention_service_1.GuestRetentionService,
+        guest_purge_stats_service_1.GuestPurgeStatsService])
 ], AdminUsersController);
 //# sourceMappingURL=admin-users.controller.js.map

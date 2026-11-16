@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const dotenv_1 = require("dotenv");
 (0, dotenv_1.config)();
+process.env.APP_PROCESS_ROLE = 'admin';
 const core_1 = require("@nestjs/core");
 const common_1 = require("@nestjs/common");
 const app_admin_module_1 = require("./app.admin.module");

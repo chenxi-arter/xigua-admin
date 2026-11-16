@@ -24,6 +24,7 @@ const banner_entity_1 = require("../../video/entity/banner.entity");
 const comment_entity_1 = require("../../video/entity/comment.entity");
 const watch_progress_entity_1 = require("../../video/entity/watch-progress.entity");
 const browse_history_entity_1 = require("../../video/entity/browse-history.entity");
+const guest_purge_stats_service_1 = require("../services/guest-purge-stats.service");
 const analytics_service_1 = require("../services/analytics.service");
 const watch_logs_cleanup_service_1 = require("../../video/services/watch-logs-cleanup.service");
 const admin_jwt_auth_guard_1 = require("../guards/admin-jwt-auth.guard");
@@ -55,8 +56,9 @@ let AdminDashboardController = class AdminDashboardController {
     wpRepo;
     bhRepo;
     analyticsService;
+    purgeStats;
     watchLogsCleanupService;
-    constructor(userRepo, rtRepo, seriesRepo, episodeRepo, bannerRepo, commentRepo, wpRepo, bhRepo, analyticsService, watchLogsCleanupService) {
+    constructor(userRepo, rtRepo, seriesRepo, episodeRepo, bannerRepo, commentRepo, wpRepo, bhRepo, analyticsService, purgeStats, watchLogsCleanupService) {
         this.userRepo = userRepo;
         this.rtRepo = rtRepo;
         this.seriesRepo = seriesRepo;
@@ -66,6 +68,7 @@ let AdminDashboardController = class AdminDashboardController {
         this.wpRepo = wpRepo;
         this.bhRepo = bhRepo;
         this.analyticsService = analyticsService;
+        this.purgeStats = purgeStats;
         this.watchLogsCleanupService = watchLogsCleanupService;
     }
     async overview(from, to) {
@@ -74,12 +77,13 @@ let AdminDashboardController = class AdminDashboardController {
         const now = new Date();
         const todayDateStr = this.analyticsService.getLocalDateStr(now);
         const { startDate: todayStart, endDate: todayEnd } = this.analyticsService.getLocalDateRange(todayDateStr);
-        const [usersTotal, seriesTotal, episodesTotal, bannersTotal, commentsTotal] = await Promise.all([
+        const [usersTotal, seriesTotal, episodesTotal, bannersTotal, commentsTotal, purgeSummary] = await Promise.all([
             this.userRepo.count(),
             this.seriesRepo.count(),
             this.episodeRepo.count(),
             this.bannerRepo.count(),
             this.commentRepo.count(),
+            this.purgeStats.getSummaryOrEmpty(),
         ]);
         const latestRt = await this.rtRepo.createQueryBuilder('rt')
             .orderBy('rt.created_at', 'DESC')
@@ -138,10 +142,13 @@ let AdminDashboardController = class AdminDashboardController {
         return {
             users: {
                 total: usersTotal,
+                deletedGuestCount: purgeSummary.totalDeleted,
+                deletedGuestToday: purgeSummary.todayDeleted,
                 newToday: newUsers24h,
                 activeLogins,
                 lastLoginAtLatest: latestRt?.createdAt ?? null,
             },
+            guestPurge: purgeSummary,
             series: { total: seriesTotal },
             episodes: { total: episodesTotal },
             banners: {
@@ -516,6 +523,7 @@ exports.AdminDashboardController = AdminDashboardController = __decorate([
         typeorm_2.Repository,
         typeorm_2.Repository,
         analytics_service_1.AnalyticsService,
+        guest_purge_stats_service_1.GuestPurgeStatsService,
         watch_logs_cleanup_service_1.WatchLogsCleanupService])
 ], AdminDashboardController);
 //# sourceMappingURL=admin-dashboard.controller.js.map

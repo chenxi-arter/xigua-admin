@@ -19,11 +19,14 @@ const common_1 = require("@nestjs/common");
 const schedule_1 = require("@nestjs/schedule");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
+const guest_purge_stats_service_1 = require("./guest-purge-stats.service");
 const user_entity_1 = require("../../user/entity/user.entity");
 const redis_module_1 = require("../../core/redis/redis.module");
-exports.DEFAULT_INACTIVE_MONTHS = 3;
-exports.MIN_INACTIVE_MONTHS = 2;
-exports.MAX_INACTIVE_MONTHS = 60;
+const guest_purge_policy_1 = require("./guest-purge-policy");
+var guest_purge_policy_2 = require("./guest-purge-policy");
+Object.defineProperty(exports, "DEFAULT_INACTIVE_MONTHS", { enumerable: true, get: function () { return guest_purge_policy_2.DEFAULT_INACTIVE_MONTHS; } });
+Object.defineProperty(exports, "MIN_INACTIVE_MONTHS", { enumerable: true, get: function () { return guest_purge_policy_2.MIN_INACTIVE_MONTHS; } });
+Object.defineProperty(exports, "MAX_INACTIVE_MONTHS", { enumerable: true, get: function () { return guest_purge_policy_2.MAX_INACTIVE_MONTHS; } });
 exports.DEFAULT_BATCH_SIZE = 200;
 exports.DEFAULT_MAX_PER_RUN = 5000;
 const PREVIEW_SAMPLE_SIZE = 20;
@@ -33,10 +36,12 @@ function isGuestPurgeResult(value) {
 let GuestRetentionService = GuestRetentionService_1 = class GuestRetentionService {
     userRepo;
     redisClient;
+    purgeStats;
     logger = new common_1.Logger(GuestRetentionService_1.name);
-    constructor(userRepo, redisClient) {
+    constructor(userRepo, redisClient, purgeStats) {
         this.userRepo = userRepo;
         this.redisClient = redisClient;
+        this.purgeStats = purgeStats;
     }
     async scheduledPurge() {
         if (process.env.GUEST_PURGE_ENABLED !== 'true') {
@@ -44,7 +49,7 @@ let GuestRetentionService = GuestRetentionService_1 = class GuestRetentionServic
         }
         try {
             const result = await this.purge({
-                inactiveMonths: this.readPositiveNumber('GUEST_PURGE_INACTIVE_MONTHS', exports.DEFAULT_INACTIVE_MONTHS),
+                inactiveMonths: (0, guest_purge_policy_1.getGuestPurgePolicy)().inactiveMonths,
                 batchSize: this.readPositiveNumber('GUEST_PURGE_BATCH_SIZE', exports.DEFAULT_BATCH_SIZE),
                 maxPerRun: this.readPositiveNumber('GUEST_PURGE_MAX_PER_RUN', exports.DEFAULT_MAX_PER_RUN),
                 dryRun: false,
@@ -87,7 +92,7 @@ let GuestRetentionService = GuestRetentionService_1 = class GuestRetentionServic
         return {
             dryRun: true,
             inactiveMonths,
-            minInactiveMonths: exports.MIN_INACTIVE_MONTHS,
+            minInactiveMonths: guest_purge_policy_1.MIN_INACTIVE_MONTHS,
             affectsRecent35Days: inactiveMonths * 30 < 35,
             cutoff: cutoffDate,
             totalUsers,
@@ -126,7 +131,7 @@ let GuestRetentionService = GuestRetentionService_1 = class GuestRetentionServic
             if (ids.length === 0) {
                 break;
             }
-            const batchResult = await this.deleteBatch(ids);
+            const batchResult = await this.deleteBatch(ids, cutoff, cutoffDate);
             this.addImpact(affected, batchResult.affected);
             if (batchResult.deletedUsers === 0) {
                 this.logger.warn(`[游客清理] 本批 ${ids.length} 个候选均未删除（可能已转正/绑定），提前结束`);
@@ -134,8 +139,8 @@ let GuestRetentionService = GuestRetentionService_1 = class GuestRetentionServic
             }
             deletedUsers += batchResult.deletedUsers;
             batches += 1;
-            await this.clearOnlineCache(ids);
-            this.logger.log(`[游客清理] 第 ${batches} 批删除 ${ids.length} 个游客（累计 ${deletedUsers}）`);
+            await this.clearOnlineCache(batchResult.deletedIds);
+            this.logger.log(`[游客清理] 第 ${batches} 批删除 ${batchResult.deletedUsers} 个游客（累计 ${deletedUsers}）`);
         }
         const result = {
             dryRun: false,
@@ -152,11 +157,20 @@ let GuestRetentionService = GuestRetentionService_1 = class GuestRetentionServic
             `登录态 ${affected.refreshTokens}，耗时 ${result.durationMs}ms`);
         return result;
     }
-    async deleteBatch(ids) {
-        const idList = ids.join(',');
+    async deleteBatch(ids, cutoff, cutoffDate) {
         const affected = this.emptyImpact();
         let deletedUsers = 0;
+        let deletedIds = [];
         await this.userRepo.manager.transaction(async (manager) => {
+            const locked = await manager.query(`SELECT id FROM users WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id FOR UPDATE`, ids);
+            if (!locked.length)
+                return;
+            const where = this.buildCandidateWhere(cutoff, cutoffDate);
+            const eligible = await manager.query(`SELECT u.id FROM users u WHERE u.id IN (${locked.map(() => '?').join(',')}) AND ${where.sql}`, [...locked.map(row => Number(row.id)), ...where.params]);
+            deletedIds = eligible.map(row => Number(row.id));
+            if (!deletedIds.length)
+                return;
+            const idList = deletedIds.join(',');
             const run = async (sql) => {
                 const result = await manager.query(sql);
                 return Number(result?.affectedRows ?? 0);
@@ -191,13 +205,13 @@ let GuestRetentionService = GuestRetentionService_1 = class GuestRetentionServic
             affected.advertisingEvents += await run(`DELETE FROM advertising_events WHERE user_id IN (${idList})`);
             affected.advertisingConversions += await run(`DELETE FROM advertising_conversions WHERE user_id IN (${idList})`);
             const deleted = await run(`DELETE FROM users WHERE id IN (${idList}) AND is_guest = 1 AND email IS NULL AND telegram_id IS NULL`);
-            deletedUsers = deleted;
-            if (deleted < ids.length) {
-                this.logger.warn(`[游客清理] 本批 ${ids.length} 个候选中只有 ${deleted} 个仍是游客，` +
-                    `其余可能在选中后已完成转正/绑定，已跳过`);
+            if (deleted !== deletedIds.length) {
+                throw new Error('游客清理资格发生变化，本批删除已回滚');
             }
+            await this.purgeStats.recordDeleted(manager, deleted);
+            deletedUsers = deleted;
         });
-        return { affected, deletedUsers };
+        return { affected, deletedUsers, deletedIds };
     }
     buildCandidateWhere(cutoff, cutoffDate) {
         const sql = `
@@ -328,17 +342,17 @@ let GuestRetentionService = GuestRetentionService_1 = class GuestRetentionServic
         });
     }
     normalizeMonths(months) {
-        const value = Number(months ?? exports.DEFAULT_INACTIVE_MONTHS);
+        const value = Number(months ?? guest_purge_policy_1.DEFAULT_INACTIVE_MONTHS);
         if (!Number.isFinite(value) || value <= 0) {
-            return exports.DEFAULT_INACTIVE_MONTHS;
+            return guest_purge_policy_1.DEFAULT_INACTIVE_MONTHS;
         }
         const floored = Math.floor(value);
-        if (floored < exports.MIN_INACTIVE_MONTHS) {
-            this.logger.warn(`[游客清理] 判定周期 ${floored} 个月低于安全下限 ${exports.MIN_INACTIVE_MONTHS} 个月，` +
-                `已自动抬到 ${exports.MIN_INACTIVE_MONTHS} 个月：更短的阈值会破坏最近 35 天的统计数据`);
-            return exports.MIN_INACTIVE_MONTHS;
+        if (floored < guest_purge_policy_1.MIN_INACTIVE_MONTHS) {
+            this.logger.warn(`[游客清理] 判定周期 ${floored} 个月低于安全下限 ${guest_purge_policy_1.MIN_INACTIVE_MONTHS} 个月，` +
+                `已自动抬到 ${guest_purge_policy_1.MIN_INACTIVE_MONTHS} 个月：更短的阈值会破坏最近 35 天的统计数据`);
+            return guest_purge_policy_1.MIN_INACTIVE_MONTHS;
         }
-        return Math.min(floored, exports.MAX_INACTIVE_MONTHS);
+        return Math.min(floored, guest_purge_policy_1.MAX_INACTIVE_MONTHS);
     }
     resolveCutoff(months) {
         return new Date(Date.now() - months * 30 * 86400000);
@@ -364,6 +378,6 @@ exports.GuestRetentionService = GuestRetentionService = GuestRetentionService_1 
     (0, common_1.Injectable)(),
     __param(0, (0, typeorm_1.InjectRepository)(user_entity_1.User)),
     __param(1, (0, common_1.Inject)(redis_module_1.REDIS_CLIENT)),
-    __metadata("design:paramtypes", [typeorm_2.Repository, Object])
+    __metadata("design:paramtypes", [typeorm_2.Repository, Object, guest_purge_stats_service_1.GuestPurgeStatsService])
 ], GuestRetentionService);
 //# sourceMappingURL=guest-retention.service.js.map

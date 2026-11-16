@@ -63,6 +63,8 @@ let UserService = UserService_1 = class UserService {
         await this.flushHeartbeatToDb(userId, date, 60);
     }
     async flushOnlineDataToDb() {
+        if (process.env.APP_PROCESS_ROLE === 'admin')
+            return;
         if (!this.redisClient)
             return;
         const today = this.getBeijingDateOnly();

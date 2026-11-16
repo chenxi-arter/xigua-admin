@@ -7,6 +7,7 @@ import { Banner } from '../../video/entity/banner.entity';
 import { Comment } from '../../video/entity/comment.entity';
 import { WatchProgress } from '../../video/entity/watch-progress.entity';
 import { BrowseHistory } from '../../video/entity/browse-history.entity';
+import { GuestPurgeStatsService } from '../services/guest-purge-stats.service';
 import { AnalyticsService } from '../services/analytics.service';
 import { WatchLogsCleanupService } from '../../video/services/watch-logs-cleanup.service';
 export declare class AdminDashboardController {
@@ -19,14 +20,30 @@ export declare class AdminDashboardController {
     private readonly wpRepo;
     private readonly bhRepo;
     private readonly analyticsService;
+    private readonly purgeStats;
     private readonly watchLogsCleanupService;
-    constructor(userRepo: Repository<User>, rtRepo: Repository<RefreshToken>, seriesRepo: Repository<Series>, episodeRepo: Repository<Episode>, bannerRepo: Repository<Banner>, commentRepo: Repository<Comment>, wpRepo: Repository<WatchProgress>, bhRepo: Repository<BrowseHistory>, analyticsService: AnalyticsService, watchLogsCleanupService: WatchLogsCleanupService);
+    constructor(userRepo: Repository<User>, rtRepo: Repository<RefreshToken>, seriesRepo: Repository<Series>, episodeRepo: Repository<Episode>, bannerRepo: Repository<Banner>, commentRepo: Repository<Comment>, wpRepo: Repository<WatchProgress>, bhRepo: Repository<BrowseHistory>, analyticsService: AnalyticsService, purgeStats: GuestPurgeStatsService, watchLogsCleanupService: WatchLogsCleanupService);
     overview(from?: string, to?: string): Promise<{
         users: {
             total: number;
+            deletedGuestCount: number;
+            deletedGuestToday: number;
             newToday: number;
             activeLogins: number;
             lastLoginAtLatest: Date | null;
+        };
+        guestPurge: {
+            totalDeleted: number;
+            todayDeleted: number;
+            last7DaysDeleted: number;
+            monthDeleted: number;
+            policy: {
+                inactiveMonths: number;
+                inactiveDays: number;
+                enabled: boolean;
+                schedule: string;
+            };
+            firstRecordDate: string | null;
         };
         series: {
             total: number;
