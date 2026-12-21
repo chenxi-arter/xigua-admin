@@ -1,0 +1,318 @@
+"use strict";
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
+var DramaReportService_1;
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.DramaReportService = void 0;
+const query_1 = require("./query");
+const common_1 = require("@nestjs/common");
+const schedule_1 = require("@nestjs/schedule");
+const node_crypto_1 = require("node:crypto");
+const typeorm_1 = require("typeorm");
+const config_1 = require("./config");
+const redis_module_1 = require("../../core/redis/redis.module");
+const scan_cache_1 = require("./scan-cache");
+const scan_1 = require("./scan");
+const report_log_1 = require("./report-log");
+const source_1 = require("./source");
+const remote_1 = require("./remote");
+const sync_1 = require("./sync");
+const settings_1 = require("./settings");
+let DramaReportService = DramaReportService_1 = class DramaReportService {
+    db;
+    redis;
+    constructor(db, redis) {
+        this.db = db;
+        this.redis = redis;
+    }
+    logger = new common_1.Logger(DramaReportService_1.name);
+    active = new Set();
+    getSettings() {
+        return (0, settings_1.publicSettings)(this.db);
+    }
+    saveSettings(input, adminId) {
+        return (0, settings_1.changeSettings)(this.db, input, adminId);
+    }
+    async testSettings() {
+        try {
+            const remote = new remote_1.Remote((0, settings_1.credentials)(await (0, settings_1.settings)(this.db)));
+            const languages = await remote.languages();
+            const tags = await remote.tagCatalog();
+            return { languages: languages.size, tags: tags.size };
+        }
+        catch (e) {
+            throw new common_1.BadRequestException(e instanceof config_1.RemoteFailure
+                ? e.message
+                : '请检查地址、令牌和服务器密钥配置');
+        }
+    }
+    async run(name, fn) {
+        if (!(0, config_1.destination)().enabled || this.active.has(name))
+            return;
+        this.active.add(name);
+        const db = this.db.createQueryRunner();
+        let lock = '';
+        try {
+            const key = name + ':' + (0, config_1.digest)(this.db.options.database).slice(0, 48);
+            if (!Number((await (0, query_1.query)(db, 'SELECT GET_LOCK(?,0) acquired', [key]))[0].acquired))
+                return;
+            lock = key;
+            const s = await (0, settings_1.settings)(db);
+            if (s.paused && name === 'drama-send')
+                return;
+            await fn(db, (0, config_1.configuration)((0, settings_1.credentials)(s)), s);
+        }
+        catch (e) {
+            this.logger.error('剧集上报 ' +
+                name +
+                ' 异常，请检查配置、迁移和数据库连接 ' +
+                (e?.code || ''));
+        }
+        finally {
+            this.active.delete(name);
+            try {
+                if (lock)
+                    await db.query('SELECT RELEASE_LOCK(?)', [lock]);
+            }
+            finally {
+                await db.release();
+            }
+        }
+    }
+    scan() {
+        return this.run('drama-scan', (db, c) => (0, scan_1.scanChanges)(db, c, new scan_cache_1.ScanCache(this.redis, c)));
+    }
+    send() {
+        return this.run('drama-send', async (db, c, s) => {
+            const [scan] = await (0, query_1.query)(db, 'SELECT blocked FROM drama_report_scan WHERE target=?', [c.target]);
+            if (!scan || scan.blocked)
+                return;
+            const quota = await (0, settings_1.usage)(db, s);
+            if (quota.waitSeconds > 0)
+                return;
+            const args = [c.target];
+            const scope = c.scope === 'all' ? '' : 'AND r.series_id=?';
+            if (scope)
+                args.push(+c.scope);
+            const jobs = quota.used >= s.dailyLimit
+                ? await (0, query_1.query)(db, `SELECT r.* FROM drama_report_daily d STRAIGHT_JOIN drama_report r
+          ON r.target=d.target AND r.series_id=d.series_id
+          WHERE d.target=? AND d.report_day=${settings_1.today} ${scope}
+          AND r.state IN ('running','queued','failed') AND r.next_try<=NOW()
+          ORDER BY r.next_try,r.series_id LIMIT 20`, args)
+                : await (0, query_1.query)(db, ['running', 'queued', 'failed']
+                    .map((state) => `(SELECT r.* FROM drama_report r WHERE r.target=? ${scope} AND r.state='${state}'
+          AND r.next_try<=NOW() ORDER BY r.next_try,r.series_id LIMIT 20)`)
+                    .join(' UNION ALL ') + ' ORDER BY next_try,series_id LIMIT 20', [...args, ...args, ...args]);
+            const batch = (0, node_crypto_1.randomUUID)();
+            const remote = new remote_1.Remote(c);
+            const until = Date.now() + 30000;
+            for (const job of jobs) {
+                const stop = await this.process(db, c, remote, job, batch, s);
+                if (stop || Date.now() > until)
+                    break;
+            }
+        });
+    }
+    async process(db, c, remote, job, batch, policy) {
+        const key = [c.target, job.series_id];
+        const save = async (patch) => {
+            await db.query('UPDATE drama_report SET ? WHERE target=? AND series_id=?', [patch, ...key]);
+        };
+        const journal = new report_log_1.ReportLog(db, c.target, Number(job.series_id), batch);
+        const log = journal.write;
+        await save({ state: 'running', message: '正在上报' });
+        await log('running', job.state === 'running' ? '中断后继续' : '开始核对');
+        let admitted = false;
+        let signature = '';
+        let checkedAt = '';
+        let state = 'success', message = '', stop = false;
+        try {
+            const [clock] = await (0, query_1.query)(db, "SELECT DATE_FORMAT(NOW(),'%Y%m%d%H%i%s') AS checked_at");
+            checkedAt = clock.checked_at;
+            const [s] = await (0, source_1.loadSeries)(db, [Number(job.series_id)]);
+            if (!s) {
+                await save({ fingerprint: (0, config_1.digest)(null) });
+                throw new config_1.Pending('本地未完结、已停用或已删除，未发送');
+            }
+            signature = (0, config_1.digest)([s, c.rules]);
+            await save({ fingerprint: signature });
+            const prepared = (0, source_1.prepare)(s, job.import_key, c.rules);
+            await save({ episode_count: prepared.episodes.length });
+            message = await (0, sync_1.sync)(remote, prepared, c.rules, {
+                drama_id: job.drama_id ? Number(job.drama_id) : null,
+                lookup_title: job.lookup_title,
+                admit: async () => {
+                    admitted = await (0, settings_1.reserve)(db, policy, Number(job.series_id));
+                    return admitted;
+                },
+                save,
+                log,
+            });
+        }
+        catch (error) {
+            if (error instanceof sync_1.DeferredReport) {
+                await save({ state: 'queued', message: '等待下一次可用额度或新配置' });
+                return true;
+            }
+            state = error instanceof config_1.Pending ? 'pending' : 'failed';
+            message =
+                error instanceof config_1.Pending || error instanceof config_1.RemoteFailure
+                    ? error.message
+                    : '本地读取或接口数据异常';
+            stop = error instanceof config_1.StopBatch || error instanceof config_1.CategoryGap;
+            if (stop)
+                await db.query('UPDATE drama_report_scan SET blocked=? WHERE target=?', [message, c.target]);
+        }
+        finally {
+            await journal.flush();
+        }
+        const failures = state === 'failed' ? Number(job.failures) + 1 : 0;
+        if (failures >= 6) {
+            state = 'pending';
+            message += '，已达到重试上限';
+        }
+        await log(state, message);
+        await db.query(`UPDATE drama_report SET state=?,message=?,failures=?,next_try=DATE_ADD(NOW(),INTERVAL ? SECOND)
+      WHERE target=? AND series_id=?`, [state, message, failures, Math.min(3600, 30 * 2 ** failures), ...key]);
+        if (state === 'success') {
+            await new scan_cache_1.ScanCache(this.redis, c).remember([
+                {
+                    id: Number(job.series_id),
+                    import_key: job.import_key,
+                    fingerprint: signature,
+                },
+            ], checkedAt);
+        }
+        return stop || (admitted && policy.intervalSeconds > 0);
+    }
+    async status(pageNo, state, seriesId) {
+        const { enabled, scope } = (0, config_1.destination)();
+        let warning = '';
+        const result = {
+            enabled,
+            scope,
+            warning,
+            scan: null,
+            counts: {},
+            rows: [],
+            total: 0,
+        };
+        try {
+            const s = await (0, settings_1.settings)(this.db);
+            const { target } = s;
+            if (enabled)
+                try {
+                    (0, config_1.configuration)((0, settings_1.credentials)(s));
+                }
+                catch (error) {
+                    warning =
+                        error instanceof SyntaxError
+                            ? '映射 JSON 无效'
+                            : error instanceof TypeError
+                                ? '请检查目标地址'
+                                : error instanceof Error
+                                    ? error.message
+                                    : '请检查上报配置';
+                }
+            const quota = await (0, settings_1.usage)(this.db, s);
+            const [scan] = await this.db.query(`SELECT last_id,completed_at,next_scan,blocked,JSON_UNQUOTE(JSON_EXTRACT(cursor_json,'$.stage')) AS stage FROM drama_report_scan WHERE target=?`, [target]);
+            const groups = await this.db.query('SELECT state,COUNT(*) n FROM drama_report WHERE target=? GROUP BY state', [target]);
+            const counts = Object.fromEntries(groups.map((g) => [g.state, +g.n]));
+            const args = [target];
+            let where = 'r.target=?';
+            if (state) {
+                where += ' AND r.state=?';
+                args.push(state);
+            }
+            if (seriesId) {
+                where += ' AND r.series_id=?';
+                args.push(seriesId);
+            }
+            const [total] = seriesId
+                ? await this.db.query('SELECT COUNT(*) n FROM drama_report r WHERE ' + where, args)
+                : [
+                    {
+                        n: state
+                            ? (counts[state] ?? 0)
+                            : Object.values(counts).reduce((n, k) => n + k, 0),
+                    },
+                ];
+            const rows = await this.db.query(`SELECT r.series_id,s.title,r.state,r.drama_id,r.episode_count,r.message,r.failures,r.next_try,r.updated_at
+        FROM drama_report r LEFT JOIN series s ON r.series_id=s.id WHERE ${where}
+        ORDER BY r.updated_at DESC,r.series_id DESC LIMIT 20 OFFSET ?`, [...args, (pageNo - 1) * 20]);
+            return {
+                ...result,
+                warning,
+                quota,
+                counts,
+                scan: scan || null,
+                total: +total.n,
+                rows,
+            };
+        }
+        catch (cause) {
+            const error = cause;
+            if (error.code === 'ER_BAD_FIELD_ERROR' &&
+                error.sqlMessage?.includes('cursor_json'))
+                return {
+                    ...result,
+                    warning: '上报进度表缺少 cursor_json，请 DBA 对照 21_drama_reports.sql 核查表结构',
+                };
+            if (error.code === 'ER_NO_SUCH_TABLE')
+                return {
+                    ...result,
+                    warning: '请依次执行 21_drama_reports.sql 和 22_drama_report_settings.sql',
+                };
+            throw error;
+        }
+    }
+    async history(id) {
+        return this.db.query(`SELECT id,batch_id,state,episode_no,message,created_at FROM drama_report_log
+      WHERE target=? AND series_id=? ORDER BY id DESC LIMIT 200`, [(await (0, settings_1.settings)(this.db)).target, id]);
+    }
+    async retry(id) {
+        const { target, enabled, scope } = await (0, settings_1.settings)(this.db);
+        if (!enabled || (scope !== 'all' && Number(scope) !== id))
+            throw new common_1.BadRequestException('未开启上报或超出联调范围');
+        const result = await this.db.query(`UPDATE drama_report SET state='queued',next_try=NOW(),failures=0,message='管理员要求重新核对'
+      WHERE target=? AND series_id=? AND state IN ('failed','pending','success')`, [target, id]);
+        if (!result.affectedRows)
+            throw new common_1.BadRequestException('没有可重试的记录');
+        return { queued: true };
+    }
+    async resume() {
+        await this.db.query('UPDATE drama_report_scan SET blocked=NULL,next_scan=NOW() WHERE target=?', [(await (0, settings_1.settings)(this.db)).target]);
+        return { resumed: true };
+    }
+};
+exports.DramaReportService = DramaReportService;
+__decorate([
+    (0, schedule_1.Interval)(10000),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], DramaReportService.prototype, "scan", null);
+__decorate([
+    (0, schedule_1.Interval)(5000),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", []),
+    __metadata("design:returntype", void 0)
+], DramaReportService.prototype, "send", null);
+exports.DramaReportService = DramaReportService = DramaReportService_1 = __decorate([
+    (0, common_1.Injectable)(),
+    __param(1, (0, common_1.Optional)()),
+    __param(1, (0, common_1.Inject)(redis_module_1.REDIS_CLIENT)),
+    __metadata("design:paramtypes", [typeorm_1.DataSource, Object])
+], DramaReportService);
+//# sourceMappingURL=report.service.js.map

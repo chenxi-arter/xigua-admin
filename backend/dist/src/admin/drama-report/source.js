@@ -1,0 +1,155 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.loadSeries = loadSeries;
+exports.http = http;
+exports.prepare = prepare;
+const query_1 = require("./query");
+const config_1 = require("./config");
+async function loadSeries(db, wanted) {
+    if (!wanted.length)
+        return [];
+    const rows = await (0, query_1.query)(db, `
+    SELECT s.id,s.title,s.description,s.cover_url coverUrl,
+      s.total_episodes totalEpisodes,s.is_completed completed,c.name categoryName,
+      lang.name languageName,region.name regionName,yr.name yearName,st.name statusName
+    FROM series s
+    LEFT JOIN categories c ON c.id=s.category_id
+    LEFT JOIN filter_options lang ON lang.id=s.language_option_id
+    LEFT JOIN filter_options region ON region.id=s.region_option_id AND region.is_active=1
+    LEFT JOIN filter_options yr ON yr.id=s.year_option_id AND yr.is_active=1
+    LEFT JOIN filter_options st ON st.id=s.status_option_id AND st.is_active=1
+    WHERE s.is_completed=1 AND s.is_active=1 AND s.deleted_at IS NULL AND s.id IN (?)
+    ORDER BY s.id LIMIT 50`, [wanted]);
+    if (!rows.length)
+        return rows;
+    const ids = rows.map((r) => r.id);
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const row of rows) {
+        row.videos = [];
+        row.tags = [];
+    }
+    const genres = await (0, query_1.query)(db, `SELECT g.series_id,fo.name FROM series_genre_options g
+    JOIN filter_options fo ON fo.id=g.option_id WHERE g.series_id IN (?)
+    AND fo.filter_type_id=2 AND fo.is_active=1 ORDER BY fo.display_order,fo.id`, [ids]);
+    for (const g of genres)
+        byId.get(g.series_id).tags.push(g.name);
+    const videos = await (0, query_1.query)(db, `SELECT e.series_id,e.id,e.episode_number episodeNumber,e.duration,
+    e.is_vertical isVertical,u.quality,u.cdn_url,u.origin_url,u.oss_url,u.subtitle_url
+    FROM episodes e LEFT JOIN episode_urls u ON u.episode_id=e.id
+    WHERE e.series_id IN (?) AND e.status='published' ORDER BY e.episode_number,e.id,u.id`, [ids]);
+    for (const v of videos)
+        byId.get(v.series_id).videos.push(v);
+    return rows;
+}
+function http(value) {
+    try {
+        return ['http:', 'https:'].includes(new URL(value).protocol);
+    }
+    catch {
+        return false;
+    }
+}
+function prepare(s, key, r) {
+    if (Number(s.completed) !== 1)
+        throw new config_1.Pending('仅上报已完结的剧');
+    function allowed(value) {
+        if (!http(value))
+            return false;
+        const u = new URL(value);
+        return (r.mediaHosts.includes(u.host) &&
+            !u.username &&
+            !u.password &&
+            !u.search &&
+            !u.hash);
+    }
+    const category = s.categoryName?.trim() || r.fallback;
+    if (!category || category.length > 50)
+        throw new config_1.Pending('分类缺失或超过 50 字');
+    if (!s.title?.trim() || !allowed(s.coverUrl))
+        throw new config_1.Pending('标题为空或封面不在允许外发的公开地址范围内');
+    const localLanguage = s.languageName?.trim();
+    const language = (Object.hasOwn(r.languages, localLanguage)
+        ? r.languages[localLanguage]
+        : r.language).trim();
+    const groups = new Map();
+    for (const v of s.videos) {
+        if (!Number.isSafeInteger(v.episodeNumber) || v.episodeNumber < 1)
+            throw new config_1.Pending('集号必须是正整数');
+        const group = groups.get(v.episodeNumber) || [];
+        if (group.length && group[0].id !== v.id)
+            throw new config_1.Pending('重复集号 ' + v.episodeNumber);
+        group.push(v);
+        groups.set(v.episodeNumber, group);
+    }
+    if (!groups.size)
+        throw new config_1.Pending('没有已发布分集');
+    if (s.totalEpisodes > 0 && groups.size !== s.totalEpisodes)
+        throw new config_1.Pending('已完结剧的已发布集数与总集数不一致');
+    if (new Set(s.videos.map((v) => v.isVertical)).size > 1)
+        throw new config_1.Pending('同剧横竖屏不一致');
+    const episodes = Array.from(groups, ([no, group]) => {
+        const source = (v) => [v.cdn_url, v.origin_url, v.oss_url].find(allowed);
+        const playable = group.filter(source);
+        const video = ['720p', '1080p', '480p', '360p', '4K']
+            .map((q) => playable.find((v) => v.quality === q))
+            .find(Boolean) || playable[0];
+        if (!video)
+            throw new config_1.Pending('第 ' + no + ' 集没有允许外发的公开视频地址');
+        const url = source(video);
+        const sub = video.subtitle_url?.trim() ||
+            group.find((v) => v.subtitle_url?.trim())?.subtitle_url?.trim() ||
+            '';
+        if (sub && !allowed(sub))
+            throw new config_1.Pending('第 ' + no + ' 集字幕不在允许外发的公开地址范围内');
+        return {
+            episode_no: no,
+            source_type: 1,
+            status: 1,
+            common_video: {
+                source_url: url,
+                video_name: new URL(url).pathname.split('/').pop() || 'episode-' + no,
+                duration_sec: Math.max(video.duration || 0, 0),
+            },
+            subtitles: sub
+                ? [
+                    {
+                        language,
+                        subtitle_url: sub,
+                        subtitle_name: '第' + no + '集字幕',
+                        format: new URL(sub).pathname
+                            .match(/\.(vtt|srt|ass|ssa)$/i)?.[1]
+                            .toLowerCase() || 'srt',
+                        subtitle_position: 1,
+                        status: 1,
+                    },
+                ]
+                : [],
+        };
+    }).sort((a, b) => a.episode_no - b.episode_no);
+    if (episodes.some((e, i) => e.episode_no !== i + 1))
+        throw new config_1.Pending('集号须从 1 开始且连续');
+    const tags = [
+        ...new Set([...s.tags, s.regionName, s.languageName, s.yearName, s.statusName]
+            .map((v) => v?.trim())
+            .filter(Boolean)),
+    ].slice(0, 10);
+    const drama = {
+        ...r.business,
+        trailer_episode_num: episodes[episodes.length - 1].episode_no,
+        orientation: s.videos[0].isVertical ? 2 : 1,
+        completion_status: 2,
+        remark: 'import_key=' + key,
+        translations: [
+            {
+                language,
+                title: s.title.trim(),
+                summary: s.description || '',
+                cover_url: s.coverUrl.trim(),
+                cover_title_url: '',
+                is_displayed: 1,
+            },
+        ],
+    };
+    return { category, drama, episodes, tags };
+}
+//# sourceMappingURL=source.js.map

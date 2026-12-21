@@ -9,6 +9,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.AdminModule = void 0;
 const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
+const report_service_1 = require("./drama-report/report.service");
+const report_controller_1 = require("./drama-report/report.controller");
 const user_entity_1 = require("../user/entity/user.entity");
 const banner_entity_1 = require("../video/entity/banner.entity");
 const category_entity_1 = require("../video/entity/category.entity");
@@ -74,6 +76,7 @@ exports.AdminModule = AdminModule = __decorate([
             ])
         ],
         controllers: [
+            report_controller_1.DramaReportController,
             admin_auth_controller_1.AdminAuthController,
             controllers_1.AdminUsersController,
             controllers_1.AdminBannersController,
@@ -88,6 +91,7 @@ exports.AdminModule = AdminModule = __decorate([
             test_ingest_controller_1.TestIngestController,
         ],
         providers: [
+            report_service_1.DramaReportService,
             analytics_service_1.AnalyticsService,
             watch_log_service_1.WatchLogService,
             watch_logs_cleanup_service_1.WatchLogsCleanupService,
