@@ -15,6 +15,8 @@ export declare class DramaReportService {
     private logger;
     private active;
     getSettings(): Promise<{
+        manualEntry: boolean;
+        restricted: boolean;
         allEpisodesFree: boolean;
         base: string;
         allowedBases: {
@@ -23,12 +25,17 @@ export declare class DramaReportService {
         }[];
         tokenConfigured: boolean;
         keyConfigured: boolean;
+        enabled: boolean;
+        scope: string;
+        mediaHosts: string[];
         dailyLimit: number;
         intervalSeconds: number;
         paused: boolean;
         revision: number;
     }>;
     saveSettings(input: SettingsInput, adminId: number): Promise<{
+        manualEntry: boolean;
+        restricted: boolean;
         allEpisodesFree: boolean;
         base: string;
         allowedBases: {
@@ -37,6 +44,9 @@ export declare class DramaReportService {
         }[];
         tokenConfigured: boolean;
         keyConfigured: boolean;
+        enabled: boolean;
+        scope: string;
+        mediaHosts: string[];
         dailyLimit: number;
         intervalSeconds: number;
         paused: boolean;

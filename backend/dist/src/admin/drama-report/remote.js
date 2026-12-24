@@ -2,6 +2,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.Remote = void 0;
 exports.positive = positive;
+const receiver_1 = require("./receiver");
 const config_1 = require("./config");
 function positive(value) {
     const n = Number(value);
@@ -20,7 +21,8 @@ class Remote {
             url.searchParams.set(key, String(v));
         const method = body ? 'POST' : 'GET';
         const token = this.config.token;
-        const response = await fetch(url, {
+        const send = this.config.manual ? receiver_1.publicRequest : fetch;
+        const response = await send(url, {
             method,
             redirect: 'error',
             signal: AbortSignal.timeout(20000),
@@ -140,16 +142,21 @@ class Remote {
         return [...ids].join(',');
     }
     async category(name) {
-        const site = this.config.rules?.site;
-        if (!site)
-            throw new config_1.Pending('请配置来源站点');
+        if (!this.config.rules)
+            throw new config_1.Pending('缺少上报规则');
+        const { site, businessCategoryPrefix } = this.config.rules;
+        const businessName = name.startsWith(businessCategoryPrefix)
+            ? name
+            : businessCategoryPrefix + name;
+        if (name.length > 50 || businessName.length > 50)
+            throw new config_1.Pending('分类名称超过 50 字');
         const ensure = async (source) => {
             const path = source ? '/drama-source-category' : '/drama-category';
             const fields = source
                 ? { name, source_site: site }
-                : { name };
+                : { name: businessName };
             const lookup = async () => {
-                const rows = (await this.list(path + '/list', fields)).filter((row) => row.name?.trim() === name &&
+                const rows = (await this.list(path + '/list', fields)).filter((row) => row.name?.trim() === fields.name &&
                     (!source || row.source_site?.trim().toLowerCase() === site));
                 if (rows.length > 1)
                     throw new config_1.Pending('分类存在多个精确匹配');
@@ -157,7 +164,9 @@ class Remote {
             };
             let row = await lookup();
             if (!row) {
-                await this.call(path + '/create', source ? fields : { name, translation_flag: '', sort: 0, status: 1 });
+                await this.call(path + '/create', source
+                    ? fields
+                    : { ...fields, translation_flag: businessName, sort: 0, status: 1 });
                 row = await lookup();
             }
             if (!row)

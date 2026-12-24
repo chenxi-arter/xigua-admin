@@ -2,7 +2,6 @@ import { DramaReportService } from './report.service';
 import type { SettingsInput } from './settings';
 type AdminRequest = {
     admin?: {
-        role: string;
         id: number;
     };
 };
@@ -10,6 +9,8 @@ export declare class DramaReportController {
     private readonly reports;
     constructor(reports: DramaReportService);
     settings(req: AdminRequest): Promise<{
+        manualEntry: boolean;
+        restricted: boolean;
         allEpisodesFree: boolean;
         base: string;
         allowedBases: {
@@ -18,12 +19,17 @@ export declare class DramaReportController {
         }[];
         tokenConfigured: boolean;
         keyConfigured: boolean;
+        enabled: boolean;
+        scope: string;
+        mediaHosts: string[];
         dailyLimit: number;
         intervalSeconds: number;
         paused: boolean;
         revision: number;
     }>;
     update(req: AdminRequest, body: SettingsInput): Promise<{
+        manualEntry: boolean;
+        restricted: boolean;
         allEpisodesFree: boolean;
         base: string;
         allowedBases: {
@@ -32,6 +38,9 @@ export declare class DramaReportController {
         }[];
         tokenConfigured: boolean;
         keyConfigured: boolean;
+        enabled: boolean;
+        scope: string;
+        mediaHosts: string[];
         dailyLimit: number;
         intervalSeconds: number;
         paused: boolean;
@@ -83,6 +92,6 @@ export declare class DramaReportController {
     resume(req: AdminRequest): Promise<{
         resumed: boolean;
     }>;
-    private check;
+    private adminId;
 }
 export {};

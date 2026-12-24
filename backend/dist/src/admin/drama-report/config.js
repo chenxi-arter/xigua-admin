@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.digest = exports.CategoryGap = exports.StopBatch = exports.RemoteFailure = exports.Pending = void 0;
+exports.automaticPlan = exports.digest = exports.CategoryGap = exports.StopBatch = exports.RemoteFailure = exports.Pending = void 0;
+exports.reportMediaHosts = reportMediaHosts;
 exports.destination = destination;
 exports.connection = connection;
 exports.configuration = configuration;
@@ -19,14 +20,36 @@ class CategoryGap extends Pending {
 exports.CategoryGap = CategoryGap;
 const digest = (value) => (0, node_crypto_1.createHash)('sha256').update(JSON.stringify(value)).digest('hex');
 exports.digest = digest;
+exports.automaticPlan = { dailyLimit: 30, intervalSeconds: 60 };
+function reportMediaHosts() {
+    const configured = process.env.DRAMA_REPORT_MEDIA_HOSTS?.trim();
+    if (configured)
+        return [
+            ...new Set(configured
+                .toLowerCase()
+                .split(/[,，\s]+/)
+                .filter(Boolean)),
+        ];
+    const publicBase = process.env.R2_PUBLIC_BASE_URL?.trim();
+    if (!publicBase)
+        return [];
+    try {
+        const url = new URL(publicBase);
+        if (['https:', 'http:'].includes(url.protocol) &&
+            !url.username &&
+            !url.password)
+            return [url.host];
+    }
+    catch {
+    }
+    return [];
+}
 function destination() {
     const base = (process.env.REMOTE_API_BASE || '').trim().replace(/\/+$/, '');
     return {
         base,
         target: (0, exports.digest)(base),
-        scope: process.env.DRAMA_REPORT_SCOPE || '',
-        enabled: process.env.APP_PROCESS_ROLE === 'admin' &&
-            process.env.DRAMA_REPORT_ENABLED === 'true',
+        scope: process.env.DRAMA_REPORT_SCOPE?.trim() || 'all',
     };
 }
 function connection(token) {
@@ -49,23 +72,39 @@ function configuration(current) {
     const env = process.env;
     if (scope !== 'all' &&
         !(/^[1-9]\d*$/.test(scope) && Number.isSafeInteger(+scope)))
-        throw new Error('请设置 DRAMA_REPORT_SCOPE 为本地系列 ID 或 all');
-    const site = env.REMOTE_SOURCE_SITE?.trim().toLowerCase();
-    if (!site || site.length > 32)
-        throw new Error('请配置 REMOTE_SOURCE_SITE');
+        throw new Error('请检查原有上报范围配置');
     const updatePath = env.REMOTE_DRAMA_UPDATE_PATH || '';
     if (updatePath &&
         (!/^\/drama\/[\w-]+$/.test(updatePath) || updatePath === '/drama/create'))
         throw new Error('主剧更新路径无效');
-    const num = (name, min, max = 2147483647) => {
-        const raw = env['REMOTE_' + name]?.trim();
-        if (!raw || !/^\d+$/.test(raw) || +raw < min || +raw > max)
-            throw new Error('请检查 REMOTE_' + name);
-        return +raw;
+    const extraTypes = JSON.parse(env.REMOTE_CONTENT_TYPE_MAP?.trim() || '{}');
+    if (!extraTypes ||
+        typeof extraTypes !== 'object' ||
+        Array.isArray(extraTypes))
+        throw new Error('REMOTE_CONTENT_TYPE_MAP 必须是分类名称到类型编号的 JSON 对象');
+    const contentTypes = {
+        短剧: 1,
+        微短剧: 1,
+        漫剧: 2,
+        电视剧: 3,
+        长剧: 3,
+        电影: 4,
     };
+    for (const [key, value] of Object.entries(extraTypes)) {
+        if (!key.trim() ||
+            typeof value !== 'number' ||
+            ![1, 2, 3, 4].includes(value))
+            throw new Error('请检查 REMOTE_CONTENT_TYPE_MAP，类型编号应为 1 至 4 的整数');
+        if (Object.hasOwn(contentTypes, key.trim()) &&
+            contentTypes[key.trim()] !== value)
+            throw new Error('REMOTE_CONTENT_TYPE_MAP 不能覆盖已有分类的类型编号');
+        Object.defineProperty(contentTypes, key.trim(), {
+            value,
+            enumerable: true,
+        });
+    }
     const business = {
         source_type: 1,
-        content_type: num('CONTENT_TYPE', 1, 4),
         price_per_episode: 1,
         trial_enabled: 0,
         trial_episode_num: 1,
@@ -90,22 +129,21 @@ function configuration(current) {
         Object.values(tags).some((id) => !Number.isSafeInteger(id) || id <= 0) ||
         Object.values(languages).some((v) => typeof v !== 'string' || !v.trim()))
         throw new Error('请检查标签或语言映射');
-    const mediaHosts = (env.DRAMA_REPORT_MEDIA_HOSTS || '')
-        .split(',')
-        .map((v) => v.trim().toLowerCase())
-        .filter(Boolean);
+    const mediaHosts = reportMediaHosts();
     if (!mediaHosts.length)
-        throw new Error('请配置允许外发的公开素材域名 DRAMA_REPORT_MEDIA_HOSTS');
+        throw new Error('请检查公开素材域名配置');
     const rules = {
         mediaHosts,
+        contentTypes,
         business,
-        site,
+        site: 'xiguashort',
+        businessCategoryPrefix: 'xg.',
         updatePath,
         tags,
         languages,
         language: env.REMOTE_LANGUAGE || 'zh',
         fallback: env.REMOTE_CATEGORY_FALLBACK?.trim() || '',
     };
-    return { base, target, scope, token, rules };
+    return { base, target, scope, token, rules, manual: current.manual };
 }
 //# sourceMappingURL=config.js.map

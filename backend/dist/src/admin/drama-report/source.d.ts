@@ -31,6 +31,7 @@ export declare function http(value: string): boolean;
 export declare function prepare(s: Series, key: string, r: Config['rules']): {
     category: string;
     drama: {
+        content_type: number;
         trailer_episode_num: number;
         orientation: number;
         completion_status: number;
@@ -44,7 +45,6 @@ export declare function prepare(s: Series, key: string, r: Config['rules']): {
             is_displayed: number;
         }[];
         source_type: number;
-        content_type: number;
         price_per_episode: number;
         trial_enabled: number;
         trial_episode_num: number;

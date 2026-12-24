@@ -22,15 +22,14 @@ let DramaReportController = class DramaReportController {
         this.reports = reports;
     }
     settings(req) {
-        this.check(req);
+        this.adminId(req);
         return this.reports.getSettings();
     }
     update(req, body) {
-        this.check(req);
-        return this.reports.saveSettings(body, req.admin.id);
+        return this.reports.saveSettings(body, this.adminId(req));
     }
     test(req) {
-        this.check(req);
+        this.adminId(req);
         return this.reports.testSettings();
     }
     list(page, state, id) {
@@ -40,16 +39,17 @@ let DramaReportController = class DramaReportController {
         return this.reports.history(id);
     }
     retry(req, id) {
-        this.check(req);
+        this.adminId(req);
         return this.reports.retry(id);
     }
     resume(req) {
-        this.check(req);
+        this.adminId(req);
         return this.reports.resume();
     }
-    check(req) {
-        if (req.admin?.role !== 'super_admin')
-            throw new common_1.ForbiddenException('仅超级管理员可操作');
+    adminId(req) {
+        if (!req.admin?.id)
+            throw new common_1.ForbiddenException('请先登录管理端');
+        return req.admin.id;
     }
 };
 exports.DramaReportController = DramaReportController;

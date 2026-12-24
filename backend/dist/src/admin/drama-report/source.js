@@ -63,10 +63,15 @@ function prepare(s, key, r) {
             !u.hash);
     }
     const category = s.categoryName?.trim() || r.fallback;
-    if (!category || category.length > 50)
+    const businessName = category.startsWith(r.businessCategoryPrefix)
+        ? category
+        : r.businessCategoryPrefix + category;
+    if (!category || category.length > 50 || businessName.length > 50)
         throw new config_1.Pending('分类缺失或超过 50 字');
     if (!s.title?.trim() || !allowed(s.coverUrl))
         throw new config_1.Pending('标题为空或封面不在允许外发的公开地址范围内');
+    if (!Object.hasOwn(r.contentTypes, category))
+        throw new config_1.Pending('无法确定内容类型，请核对本剧分类名称');
     const localLanguage = s.languageName?.trim();
     const language = (Object.hasOwn(r.languages, localLanguage)
         ? r.languages[localLanguage]
@@ -135,6 +140,7 @@ function prepare(s, key, r) {
     ].slice(0, 10);
     const drama = {
         ...r.business,
+        content_type: r.contentTypes[category],
         trailer_episode_num: episodes[episodes.length - 1].episode_no,
         orientation: s.videos[0].isVertical ? 2 : 1,
         completion_status: 2,

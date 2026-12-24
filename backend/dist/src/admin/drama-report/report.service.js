@@ -57,22 +57,24 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
         }
     }
     async run(name, fn) {
-        if (!(0, config_1.destination)().enabled || this.active.has(name))
+        if (process.env.APP_PROCESS_ROLE !== 'admin' || this.active.has(name))
             return;
         this.active.add(name);
         const db = this.db.createQueryRunner();
         let lock = '';
         try {
+            const s = await (0, settings_1.settings)(db);
+            if (!s.enabled || (s.paused && name === 'drama-send'))
+                return;
             const key = name + ':' + (0, config_1.digest)(this.db.options.database).slice(0, 48);
             if (!Number((await (0, query_1.query)(db, 'SELECT GET_LOCK(?,0) acquired', [key]))[0].acquired))
                 return;
             lock = key;
-            const s = await (0, settings_1.settings)(db);
-            if (s.paused && name === 'drama-send')
-                return;
             await fn(db, (0, config_1.configuration)((0, settings_1.credentials)(s)), s);
         }
         catch (e) {
+            if (e?.code === 'ER_NO_SUCH_TABLE' && !lock)
+                return;
             this.logger.error('剧集上报 ' +
                 name +
                 ' 异常，请检查配置、迁移和数据库连接 ' +
@@ -197,10 +199,10 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
         return stop || (admitted && policy.intervalSeconds > 0);
     }
     async status(pageNo, state, seriesId) {
-        const { enabled, scope } = (0, config_1.destination)();
+        const { scope } = (0, config_1.destination)();
         let warning = '';
         const result = {
-            enabled,
+            enabled: false,
             scope,
             warning,
             scan: null,
@@ -211,7 +213,9 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
         try {
             const s = await (0, settings_1.settings)(this.db);
             const { target } = s;
-            if (enabled)
+            result.enabled = s.enabled;
+            result.scope = s.scope;
+            if (s.enabled)
                 try {
                     (0, config_1.configuration)((0, settings_1.credentials)(s));
                 }

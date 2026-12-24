@@ -19,6 +19,7 @@ export declare class Remote {
     private readonly config;
     constructor(config: Pick<Config, 'base' | 'token'> & {
         rules?: Config['rules'];
+        manual?: boolean;
     });
     call<T = RemoteRow>(path: string, body?: object, query?: Record<string, string | number>): Promise<T>;
     list(path: string, params: Record<string, string | number>): Promise<RemoteRow[]>;

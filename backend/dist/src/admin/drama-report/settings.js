@@ -11,6 +11,8 @@ exports.reserve = reserve;
 const common_1 = require("@nestjs/common");
 const node_crypto_1 = require("node:crypto");
 const config_1 = require("./config");
+const security_env_util_1 = require("../../common/utils/security-env.util");
+const receiver_1 = require("./receiver");
 const query_1 = require("./query");
 function allowedBases() {
     const bases = [
@@ -38,10 +40,23 @@ function allowedBases() {
     ];
 }
 function secret() {
-    const bytes = Buffer.from(process.env.DRAMA_REPORT_SETTINGS_KEY || '', 'base64');
-    if (bytes.length !== 32)
-        throw new common_1.ServiceUnavailableException('请先在服务器配置独立的上报加密密钥');
-    return bytes;
+    const legacy = process.env.DRAMA_REPORT_SETTINGS_KEY?.trim();
+    if (legacy) {
+        const bytes = Buffer.from(legacy, 'base64');
+        if (bytes.length !== 32)
+            throw new common_1.ServiceUnavailableException('上报密钥格式无效');
+        return bytes;
+    }
+    return Buffer.from((0, node_crypto_1.hkdfSync)('sha256', (0, security_env_util_1.assertStrongSecret)('APP_SECRET'), 'short-drama-api', 'drama-report/credentials/v1', 32));
+}
+function keyAvailable() {
+    try {
+        secret();
+        return true;
+    }
+    catch {
+        return false;
+    }
 }
 function encrypt(token, base) {
     const iv = (0, node_crypto_1.randomBytes)(12);
@@ -53,40 +68,74 @@ function encrypt(token, base) {
     ]);
     return Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64');
 }
+function decrypt(value, binding) {
+    const data = Buffer.from(value, 'base64');
+    const decipher = (0, node_crypto_1.createDecipheriv)('aes-256-gcm', secret(), data.subarray(0, 12));
+    decipher.setAAD(Buffer.from(binding));
+    decipher.setAuthTag(data.subarray(12, 28));
+    return Buffer.concat([
+        decipher.update(data.subarray(28)),
+        decipher.final(),
+    ]).toString('utf8');
+}
+function restricted() {
+    return !!process.env.DRAMA_REPORT_ALLOWED_BASES?.trim();
+}
+function storedBase(row, target) {
+    const preset = allowedBases().find((v) => (0, config_1.digest)(v) === target);
+    if (preset)
+        return preset;
+    if (restricted() || !row.token_cipher?.startsWith('v2.'))
+        return '';
+    try {
+        const value = (0, receiver_1.manualBase)(decrypt(row.token_cipher.split('.')[1], 'base:' + target));
+        return (0, config_1.digest)(value) === target ? value : '';
+    }
+    catch {
+        return '';
+    }
+}
 async function settings(db) {
     const [row] = await (0, query_1.query)(db, 'SELECT * FROM drama_report_settings WHERE id=1');
     if (!row)
         throw new common_1.ServiceUnavailableException('请执行 22_drama_report_settings.sql');
     const fallback = (0, config_1.destination)();
     const target = row.target ?? fallback.target;
-    const base = allowedBases().find((b) => (0, config_1.digest)(b) === target) ?? '';
+    const base = storedBase(row, target);
     return {
         base,
         target,
-        enabled: fallback.enabled,
+        enabled: !!base && !!row.token_cipher,
         scope: fallback.scope,
-        dailyLimit: row.daily_limit,
-        intervalSeconds: row.interval_seconds,
+        ...config_1.automaticPlan,
         paused: !!row.paused,
         revision: row.revision,
         cipher: row.token_cipher,
     };
 }
 function credentials(s) {
-    if (!allowedBases().includes(s.base))
-        throw new common_1.BadRequestException('上报地址不在服务器允许列表中');
+    const manual = !allowedBases().includes(s.base);
+    if (!s.base ||
+        (0, config_1.digest)(s.base) !== s.target ||
+        (manual &&
+            (restricted() ||
+                !s.cipher?.startsWith('v2.') ||
+                (0, receiver_1.manualBase)(s.base) !== s.base)))
+        throw new common_1.BadRequestException('请核对上报地址、服务器允许列表和加密密钥');
     if (!s.cipher)
-        throw new common_1.BadRequestException('请由超级管理员配置上报令牌');
+        throw new common_1.BadRequestException('请在上报设置中配置令牌');
     try {
-        const data = Buffer.from(s.cipher, 'base64');
-        const decipher = (0, node_crypto_1.createDecipheriv)('aes-256-gcm', secret(), data.subarray(0, 12));
-        decipher.setAAD(Buffer.from(s.base));
-        decipher.setAuthTag(data.subarray(12, 28));
-        const token = Buffer.concat([
-            decipher.update(data.subarray(28)),
-            decipher.final(),
-        ]).toString('utf8');
-        return { base: s.base, target: s.target, scope: s.scope, token };
+        const value = s.cipher.startsWith('v2.')
+            ? s.cipher.split('.')[2]
+            : s.cipher;
+        const token = decrypt(value, s.base);
+        return {
+            base: s.base,
+            target: s.target,
+            scope: s.scope,
+            token,
+            manual,
+        };
     }
     catch {
         throw new common_1.ServiceUnavailableException('无法读取上报令牌，请检查服务器加密密钥');
@@ -95,20 +144,23 @@ function credentials(s) {
 async function publicSettings(db) {
     const s = await settings(db);
     const bases = allowedBases();
+    const manual = s.base && !bases.includes(s.base) ? s.base : null;
+    if (manual)
+        bases.push(manual);
     return {
+        manualEntry: !restricted(),
+        restricted: restricted(),
         allEpisodesFree: true,
-        base: s.base ? s.target : '',
-        allowedBases: bases.map((url, index) => ({
-            value: (0, config_1.digest)(url),
-            label: (url === (0, config_1.destination)().base ? '默认地址' : '备用地址 ' + index) +
-                ' · ' +
-                new URL(url).hostname.slice(0, 3) +
-                '… · ' +
-                (0, config_1.digest)(url).slice(0, 8),
+        base: s.base,
+        allowedBases: bases.map((url) => ({
+            value: url,
+            label: url,
         })),
         tokenConfigured: !!s.cipher,
-        keyConfigured: Buffer.from(process.env.DRAMA_REPORT_SETTINGS_KEY || '', 'base64')
-            .length === 32,
+        keyConfigured: keyAvailable(),
+        enabled: s.enabled,
+        scope: s.scope,
+        mediaHosts: (0, config_1.reportMediaHosts)(),
         dailyLimit: s.dailyLimit,
         intervalSeconds: s.intervalSeconds,
         paused: s.paused,
@@ -119,41 +171,44 @@ async function changeSettings(db, input, adminId) {
     if (!input ||
         typeof input.base !== 'string' ||
         typeof input.paused !== 'boolean' ||
-        !Number.isInteger(input.dailyLimit) ||
-        input.dailyLimit < 1 ||
-        input.dailyLimit > 100000 ||
-        !Number.isInteger(input.intervalSeconds) ||
-        input.intervalSeconds < 0 ||
-        input.intervalSeconds > 86400 ||
         !Number.isInteger(input.revision) ||
         (input.token !== undefined && typeof input.token !== 'string')) {
-        throw new common_1.BadRequestException('请检查每日部数、上报间隔和设置版本');
+        throw new common_1.BadRequestException('请检查上报地址、令牌和设置版本');
     }
-    const base = allowedBases().find((b) => (0, config_1.digest)(b) === input.base);
-    if (!base)
-        throw new common_1.BadRequestException('请选择服务器允许的 HTTPS 地址');
     const old = await settings(db);
     if (old.revision !== input.revision)
         throw new common_1.ConflictException('设置已变更，请重新打开设置');
-    const changed = input.base !== old.target;
+    const presets = allowedBases();
+    const requested = input.base.trim().replace(/\/+$/, '');
+    const selected = presets.find((b) => b === requested || (0, config_1.digest)(b) === requested) ||
+        (requested === old.base || requested === old.target ? old.base : '');
+    const base = selected || (0, receiver_1.manualBase)(requested);
+    const manual = !presets.includes(base);
+    if (manual && restricted())
+        throw new common_1.BadRequestException('上报地址不在服务器允许列表中');
+    const target = (0, config_1.digest)(base);
+    const changed = target !== old.target || !old.base;
     const token = input.token?.trim();
     if (changed && !token)
         throw new common_1.BadRequestException('切换地址时必须同时填写新令牌');
+    if (!token && !old.cipher)
+        throw new common_1.BadRequestException('请填写上报令牌');
     if (token &&
         (!/^[\x21-\x7e]+$/.test(token.replace(/^Bearer /i, '')) ||
             token.length > 8192))
         throw new common_1.BadRequestException('令牌格式无效');
-    const cipher = token ? encrypt(token, base) : old.cipher;
-    const result = await (0, query_1.query)(db, `UPDATE drama_report_settings SET target=?,token_cipher=?,daily_limit=?,
-    interval_seconds=?,paused=?,updated_by=?,revision=revision+1 WHERE id=1 AND revision=?`, [
-        input.base,
-        cipher,
-        input.dailyLimit,
-        input.intervalSeconds,
-        changed || input.paused ? 1 : 0,
-        adminId,
-        input.revision,
-    ]);
+    let cipher = old.cipher;
+    if (token) {
+        const sealed = encrypt(token, base);
+        if (manual) {
+            await (0, receiver_1.resolveReceiver)(new URL(base).hostname);
+            cipher = ['v2', encrypt(base, 'base:' + target), sealed].join('.');
+        }
+        else
+            cipher = sealed;
+    }
+    const result = await (0, query_1.query)(db, `UPDATE drama_report_settings SET target=?,token_cipher=?,paused=?,updated_by=?,
+    revision=revision+1 WHERE id=1 AND revision=?`, [target, cipher, changed || input.paused ? 1 : 0, adminId, input.revision]);
     if (!result.affectedRows)
         throw new common_1.ConflictException('设置已变更，请重新打开设置');
     return publicSettings(db);
