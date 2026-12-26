@@ -1,4 +1,5 @@
 import { DramaReportService } from './report.service';
+import type { PlanInput } from './automatic';
 import type { SettingsInput } from './settings';
 type AdminRequest = {
     admin?: {
@@ -50,7 +51,52 @@ export declare class DramaReportController {
         languages: number;
         tags: number;
     }>;
+    automatic(req: AdminRequest): Promise<{
+        revision: number;
+        configured: boolean;
+        base: string;
+        scope: string;
+        enabled: boolean;
+        quota: {
+            dailyLimit: number;
+            used: number;
+            intervalSeconds: number;
+            waitSeconds: number;
+            paused: boolean;
+        };
+        pending: number;
+        active: {} | null;
+        upcoming: unknown[];
+        scan: {
+            blocked: string | null;
+            completed_at: string | null;
+            next_scan: string | null;
+        };
+    }>;
+    changePlan(req: AdminRequest, input: PlanInput): Promise<{
+        revision: number;
+        configured: boolean;
+        base: string;
+        scope: string;
+        enabled: boolean;
+        quota: {
+            dailyLimit: number;
+            used: number;
+            intervalSeconds: number;
+            waitSeconds: number;
+            paused: boolean;
+        };
+        pending: number;
+        active: {} | null;
+        upcoming: unknown[];
+        scan: {
+            blocked: string | null;
+            completed_at: string | null;
+            next_scan: string | null;
+        };
+    }>;
     list(page: string, state: string, id: string): Promise<{
+        revision: number;
         warning: string;
         quota: {
             dailyLimit: number;
@@ -86,11 +132,8 @@ export declare class DramaReportController {
         state: string;
         episode_no: number | null;
     }[]>;
-    retry(req: AdminRequest, id: number): Promise<{
-        queued: boolean;
-    }>;
-    resume(req: AdminRequest): Promise<{
-        resumed: boolean;
+    upload(req: AdminRequest, id: number, revision: number): Promise<{
+        accepted: boolean;
     }>;
     private adminId;
 }

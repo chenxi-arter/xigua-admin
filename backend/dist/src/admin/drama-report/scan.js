@@ -113,9 +113,16 @@ async function enqueue(db, c, cache, hits) {
       WHERE s.id IN (?) AND s.is_active=1 AND s.deleted_at IS NULL AND s.is_completed=1`, [c.target, [...versions.keys()]]);
     const fresh = rows.filter((r) => !r.state);
     if (fresh.length) {
-        await db.query(`INSERT INTO drama_report(target,series_id,import_key,fingerprint) VALUES ?`, [fresh.map((r) => [c.target, r.id, (0, node_crypto_1.randomUUID)(), (0, config_1.digest)(null)])]);
+        await db.query(`INSERT INTO drama_report(target,series_id,import_key,fingerprint) VALUES ? ON DUPLICATE KEY UPDATE series_id=series_id`, [fresh.map((r) => [c.target, r.id, (0, node_crypto_1.randomUUID)(), (0, config_1.digest)(null)])]);
     }
-    const existing = rows.filter((r) => r.state && r.state !== 'queued' && r.state !== 'running');
+    const existing = rows.filter((r) => r.state &&
+        ![
+            'queued',
+            'running',
+            'requested',
+            'uploading',
+            'auto_uploading',
+        ].includes(r.state));
     if (!existing.length)
         return;
     const cached = await cache.hits(existing
@@ -136,7 +143,7 @@ async function enqueue(db, c, cache, hits) {
             continue;
         }
         await db.query(`UPDATE drama_report SET fingerprint=?,state='queued',failures=0,next_try=NOW(),message='检测到变更'
-       WHERE target=? AND series_id=? AND state NOT IN ('running','queued') AND fingerprint=?`, [fingerprint, c.target, s.id, old.fingerprint]);
+       WHERE target=? AND series_id=? AND state NOT IN ('running','queued','requested','uploading','auto_uploading') AND fingerprint=?`, [fingerprint, c.target, s.id, old.fingerprint]);
     }
     await cache.remember(confirmed, clock.checked_at);
 }

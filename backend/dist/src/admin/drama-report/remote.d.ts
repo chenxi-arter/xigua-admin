@@ -27,7 +27,10 @@ export declare class Remote {
     languages(): Promise<Set<string>>;
     private catalog?;
     tagCatalog(): Promise<Map<number, string>>;
-    tagIds(names: string[], overrides: Record<string, number>): Promise<string>;
+    resolveTags(names: string[], overrides: Record<string, number>): Promise<{
+        tagIds: string;
+        skipped: number;
+    }>;
     category(name: string): Promise<{
         sourceId: number;
         categoryId: number;

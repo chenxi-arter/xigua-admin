@@ -15,6 +15,7 @@ var DramaReportService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DramaReportService = void 0;
 const query_1 = require("./query");
+const automatic_1 = require("./automatic");
 const common_1 = require("@nestjs/common");
 const schedule_1 = require("@nestjs/schedule");
 const node_crypto_1 = require("node:crypto");
@@ -64,7 +65,7 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
         let lock = '';
         try {
             const s = await (0, settings_1.settings)(db);
-            if (!s.enabled || (s.paused && name === 'drama-send'))
+            if (!s.enabled)
                 return;
             const key = name + ':' + (0, config_1.digest)(this.db.options.database).slice(0, 48);
             if (!Number((await (0, query_1.query)(db, 'SELECT GET_LOCK(?,0) acquired', [key]))[0].acquired))
@@ -94,36 +95,89 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
     scan() {
         return this.run('drama-scan', (db, c) => (0, scan_1.scanChanges)(db, c, new scan_cache_1.ScanCache(this.redis, c)));
     }
+    automatic() {
+        return (0, automatic_1.automaticStatus)(this.db);
+    }
+    changePlan(input, adminId) {
+        return (0, automatic_1.savePlan)(this.db, input, adminId);
+    }
+    async upload(id, revision) {
+        if (!Number.isSafeInteger(id) || id < 1)
+            throw new common_1.BadRequestException('系列 ID 无效');
+        const db = this.db.createQueryRunner();
+        try {
+            await db.startTransaction();
+            await db.query('SELECT id FROM drama_report_settings WHERE id=1 FOR UPDATE');
+            const s = await (0, settings_1.settings)(db);
+            if (!s.enabled)
+                throw new common_1.BadRequestException('请先在剧集上报中保存接收方地址和令牌');
+            if (s.revision !== revision)
+                throw new common_1.ConflictException('接收方设置已更改，请刷新后重试');
+            if (s.scope !== 'all' && +s.scope !== id)
+                throw new common_1.BadRequestException('此剧不在当前上报范围内');
+            try {
+                (0, config_1.configuration)((0, settings_1.credentials)(s));
+            }
+            catch {
+                throw new common_1.BadRequestException('请检查接收方、令牌、素材域名及映射配置');
+            }
+            const [active] = await (0, query_1.query)(db, "SELECT series_id FROM drama_report WHERE target=? AND state IN ('requested','uploading','auto_uploading') LIMIT 1", [s.target]);
+            if (active) {
+                if (Number(active.series_id) !== id)
+                    throw new common_1.ConflictException('系列 #' + active.series_id + ' 正在上传，请在完成后再上传下一部');
+                await db.commitTransaction();
+                return { accepted: true };
+            }
+            const [series] = await (0, query_1.query)(db, 'SELECT id FROM series WHERE id=? AND is_completed=1 AND is_active=1 AND deleted_at IS NULL', [id]);
+            if (!series)
+                throw new common_1.BadRequestException('只能上传已完结、已启用且未删除的剧集');
+            const quota = await (0, settings_1.usage)(db, s);
+            if (quota.used >= s.dailyLimit) {
+                const [used] = await (0, query_1.query)(db, `SELECT series_id FROM drama_report_daily WHERE target=? AND report_day=${settings_1.today} AND series_id=?`, [s.target, id]);
+                if (!used)
+                    throw new common_1.BadRequestException('今日上传额度已用完，请明天再试');
+            }
+            await db.query(`INSERT INTO drama_report(target,series_id,import_key,fingerprint,state,message)
+        VALUES (?,?,?,?,'requested','等待上传')
+        ON DUPLICATE KEY UPDATE state='requested',message='等待上传',next_try=NOW(),failures=0`, [s.target, id, (0, node_crypto_1.randomUUID)(), (0, config_1.digest)(null)]);
+            await db.commitTransaction();
+            return { accepted: true };
+        }
+        catch (e) {
+            if (db.isTransactionActive)
+                await db.rollbackTransaction();
+            throw e;
+        }
+        finally {
+            await db.release();
+        }
+    }
     send() {
         return this.run('drama-send', async (db, c, s) => {
-            const [scan] = await (0, query_1.query)(db, 'SELECT blocked FROM drama_report_scan WHERE target=?', [c.target]);
-            if (!scan || scan.blocked)
+            const [active] = await (0, query_1.query)(db, "SELECT * FROM drama_report WHERE target=? AND state IN ('requested','uploading','auto_uploading') LIMIT 1", [s.target]);
+            if (active?.state === 'auto_uploading') {
+                await db.query(`UPDATE drama_report SET state='queued',message='自动上传中断，等待恢复'
+          WHERE target=? AND series_id=? AND state='auto_uploading'`, [s.target, active.series_id]);
+            }
+            let job = active?.state === 'auto_uploading' ? undefined : active;
+            if (!job && s.paused)
                 return;
             const quota = await (0, settings_1.usage)(db, s);
             if (quota.waitSeconds > 0)
                 return;
-            const args = [c.target];
-            const scope = c.scope === 'all' ? '' : 'AND r.series_id=?';
-            if (scope)
-                args.push(+c.scope);
-            const jobs = quota.used >= s.dailyLimit
-                ? await (0, query_1.query)(db, `SELECT r.* FROM drama_report_daily d STRAIGHT_JOIN drama_report r
-          ON r.target=d.target AND r.series_id=d.series_id
-          WHERE d.target=? AND d.report_day=${settings_1.today} ${scope}
-          AND r.state IN ('running','queued','failed') AND r.next_try<=NOW()
-          ORDER BY r.next_try,r.series_id LIMIT 20`, args)
-                : await (0, query_1.query)(db, ['running', 'queued', 'failed']
-                    .map((state) => `(SELECT r.* FROM drama_report r WHERE r.target=? ${scope} AND r.state='${state}'
-          AND r.next_try<=NOW() ORDER BY r.next_try,r.series_id LIMIT 20)`)
-                    .join(' UNION ALL ') + ' ORDER BY next_try,series_id LIMIT 20', [...args, ...args, ...args]);
-            const batch = (0, node_crypto_1.randomUUID)();
-            const remote = new remote_1.Remote(c);
-            const until = Date.now() + 30000;
-            for (const job of jobs) {
-                const stop = await this.process(db, c, remote, job, batch, s);
-                if (stop || Date.now() > until)
-                    break;
+            if (!job) {
+                const id = await (0, automatic_1.claimAutomatic)(db, s, quota.used >= s.dailyLimit);
+                if (!id)
+                    return;
+                [job] = await (0, query_1.query)(db, "SELECT * FROM drama_report WHERE target=? AND series_id=? AND state='auto_uploading'", [s.target, id]);
+                if (!job)
+                    return;
             }
+            if (c.scope !== 'all' && +c.scope !== Number(job.series_id)) {
+                await db.query("UPDATE drama_report SET state='pending',message='已超出当前上报范围' WHERE target=? AND series_id=?", [s.target, job.series_id]);
+                return;
+            }
+            await this.process(db, c, new remote_1.Remote(c), job, (0, node_crypto_1.randomUUID)(), s);
         });
     }
     async process(db, c, remote, job, batch, policy) {
@@ -133,9 +187,16 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
         };
         const journal = new report_log_1.ReportLog(db, c.target, Number(job.series_id), batch);
         const log = journal.write;
-        await save({ state: 'running', message: '正在上报' });
-        await log('running', job.state === 'running' ? '中断后继续' : '开始核对');
-        let admitted = false;
+        const automatic = job.state === 'auto_uploading';
+        await save({
+            state: automatic ? 'auto_uploading' : 'uploading',
+            message: '正在检查剧集和接收方',
+        });
+        await log('running', automatic
+            ? '自动上报'
+            : job.state === 'uploading'
+                ? '中断后继续'
+                : '手动上传');
         let signature = '';
         let checkedAt = '';
         let state = 'success', message = '', stop = false;
@@ -154,18 +215,36 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
             message = await (0, sync_1.sync)(remote, prepared, c.rules, {
                 drama_id: job.drama_id ? Number(job.drama_id) : null,
                 lookup_title: job.lookup_title,
-                admit: async () => {
-                    admitted = await (0, settings_1.reserve)(db, policy, Number(job.series_id));
-                    return admitted;
-                },
+                admit: () => (0, settings_1.reserve)(db, policy, Number(job.series_id), automatic),
                 save,
-                log,
+                log: async (event, note, episode, fingerprint) => {
+                    await log(event, note, episode, fingerprint);
+                    if (event === 'draft' ||
+                        ((event === 'sent' || event === 'verified') &&
+                            episode &&
+                            (episode === 1 ||
+                                episode % 5 === 0 ||
+                                episode === prepared.episodes.length))) {
+                        await save({
+                            message: event === 'draft'
+                                ? note
+                                : (event === 'sent' ? '已提交至第 ' : '已核验至第 ') +
+                                    episode +
+                                    ' 集，共 ' +
+                                    prepared.episodes.length +
+                                    ' 集',
+                        });
+                    }
+                },
             });
         }
         catch (error) {
             if (error instanceof sync_1.DeferredReport) {
-                await save({ state: 'queued', message: '等待下一次可用额度或新配置' });
-                return true;
+                await save({
+                    state: automatic ? 'queued' : 'pending',
+                    message: automatic ? '等待自动上报' : '额度或配置已变更，请重新上传',
+                });
+                return;
             }
             state = error instanceof config_1.Pending ? 'pending' : 'failed';
             message =
@@ -174,7 +253,7 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
                     : '本地读取或接口数据异常';
             stop = error instanceof config_1.StopBatch || error instanceof config_1.CategoryGap;
             if (stop)
-                await db.query('UPDATE drama_report_scan SET blocked=? WHERE target=?', [message, c.target]);
+                await db.query('INSERT INTO drama_report_scan(target,blocked) VALUES(?,?) ON DUPLICATE KEY UPDATE blocked=?', [c.target, message, message]);
         }
         finally {
             await journal.flush();
@@ -184,6 +263,8 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
             state = 'pending';
             message += '，已达到重试上限';
         }
+        if (automatic && state === 'failed')
+            state = 'auto_retry';
         await log(state, message);
         await db.query(`UPDATE drama_report SET state=?,message=?,failures=?,next_try=DATE_ADD(NOW(),INTERVAL ? SECOND)
       WHERE target=? AND series_id=?`, [state, message, failures, Math.min(3600, 30 * 2 ** failures), ...key]);
@@ -196,7 +277,6 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
                 },
             ], checkedAt);
         }
-        return stop || (admitted && policy.intervalSeconds > 0);
     }
     async status(pageNo, state, seriesId) {
         const { scope } = (0, config_1.destination)();
@@ -257,6 +337,7 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
         ORDER BY r.updated_at DESC,r.series_id DESC LIMIT 20 OFFSET ?`, [...args, (pageNo - 1) * 20]);
             return {
                 ...result,
+                revision: s.revision,
                 warning,
                 quota,
                 counts,
@@ -285,16 +366,6 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
         return this.db.query(`SELECT id,batch_id,state,episode_no,message,created_at FROM drama_report_log
       WHERE target=? AND series_id=? ORDER BY id DESC LIMIT 200`, [(await (0, settings_1.settings)(this.db)).target, id]);
     }
-    async retry(id) {
-        const { target, enabled, scope } = await (0, settings_1.settings)(this.db);
-        if (!enabled || (scope !== 'all' && Number(scope) !== id))
-            throw new common_1.BadRequestException('未开启上报或超出联调范围');
-        const result = await this.db.query(`UPDATE drama_report SET state='queued',next_try=NOW(),failures=0,message='管理员要求重新核对'
-      WHERE target=? AND series_id=? AND state IN ('failed','pending','success')`, [target, id]);
-        if (!result.affectedRows)
-            throw new common_1.BadRequestException('没有可重试的记录');
-        return { queued: true };
-    }
     async resume() {
         await this.db.query('UPDATE drama_report_scan SET blocked=NULL,next_scan=NOW() WHERE target=?', [(await (0, settings_1.settings)(this.db)).target]);
         return { resumed: true };
@@ -308,7 +379,7 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], DramaReportService.prototype, "scan", null);
 __decorate([
-    (0, schedule_1.Interval)(5000),
+    (0, schedule_1.Interval)(3000),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", []),
     __metadata("design:returntype", void 0)

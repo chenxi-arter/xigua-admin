@@ -1,3 +1,4 @@
+import { PlanInput } from './automatic';
 import { DataSource } from 'typeorm';
 import type { RedisClientType } from 'redis';
 import { SettingsInput } from './settings';
@@ -58,9 +59,57 @@ export declare class DramaReportService {
     }>;
     private run;
     scan(): Promise<void>;
+    automatic(): Promise<{
+        revision: number;
+        configured: boolean;
+        base: string;
+        scope: string;
+        enabled: boolean;
+        quota: {
+            dailyLimit: number;
+            used: number;
+            intervalSeconds: number;
+            waitSeconds: number;
+            paused: boolean;
+        };
+        pending: number;
+        active: {} | null;
+        upcoming: unknown[];
+        scan: {
+            blocked: string | null;
+            completed_at: string | null;
+            next_scan: string | null;
+        };
+    }>;
+    changePlan(input: PlanInput, adminId: number): Promise<{
+        revision: number;
+        configured: boolean;
+        base: string;
+        scope: string;
+        enabled: boolean;
+        quota: {
+            dailyLimit: number;
+            used: number;
+            intervalSeconds: number;
+            waitSeconds: number;
+            paused: boolean;
+        };
+        pending: number;
+        active: {} | null;
+        upcoming: unknown[];
+        scan: {
+            blocked: string | null;
+            completed_at: string | null;
+            next_scan: string | null;
+        };
+    }>;
+    upload(id: number, revision: number): Promise<{
+        accepted: boolean;
+    }>;
     send(): Promise<void>;
     private process;
     status(pageNo: number, state: string, seriesId: number): Promise<{
+        revision: number;
         warning: string;
         quota: {
             dailyLimit: number;
@@ -90,9 +139,6 @@ export declare class DramaReportService {
         state: string;
         episode_no: number | null;
     }[]>;
-    retry(id: number): Promise<{
-        queued: boolean;
-    }>;
     resume(): Promise<{
         resumed: boolean;
     }>;

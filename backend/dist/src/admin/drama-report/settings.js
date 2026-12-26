@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.today = void 0;
+exports.today = exports.planMode = void 0;
 exports.allowedBases = allowedBases;
 exports.settings = settings;
 exports.credentials = credentials;
@@ -14,6 +14,7 @@ const config_1 = require("./config");
 const security_env_util_1 = require("../../common/utils/security-env.util");
 const receiver_1 = require("./receiver");
 const query_1 = require("./query");
+exports.planMode = { on: 2, off: 3 };
 function allowedBases() {
     const bases = [
         (0, config_1.destination)().base,
@@ -102,13 +103,21 @@ async function settings(db) {
     const fallback = (0, config_1.destination)();
     const target = row.target ?? fallback.target;
     const base = storedBase(row, target);
+    const configuredPlan = (row.paused === exports.planMode.on || row.paused === exports.planMode.off) &&
+        row.daily_limit >= 1 &&
+        row.daily_limit <= 30 &&
+        row.interval_seconds >= 60 &&
+        row.interval_seconds <= 86400;
     return {
         base,
         target,
         enabled: !!base && !!row.token_cipher,
         scope: fallback.scope,
-        ...config_1.automaticPlan,
-        paused: !!row.paused,
+        dailyLimit: configuredPlan ? row.daily_limit : config_1.automaticPlan.dailyLimit,
+        intervalSeconds: configuredPlan
+            ? row.interval_seconds
+            : config_1.automaticPlan.intervalSeconds,
+        paused: !configuredPlan || row.paused !== exports.planMode.on,
         revision: row.revision,
         cipher: row.token_cipher,
     };
@@ -207,10 +216,23 @@ async function changeSettings(db, input, adminId) {
         else
             cipher = sealed;
     }
-    const result = await (0, query_1.query)(db, `UPDATE drama_report_settings SET target=?,token_cipher=?,paused=?,updated_by=?,
-    revision=revision+1 WHERE id=1 AND revision=?`, [target, cipher, changed || input.paused ? 1 : 0, adminId, input.revision]);
+    const result = await (0, query_1.query)(db, `UPDATE drama_report_settings SET target=?,token_cipher=?,paused=?,daily_limit=?,interval_seconds=?,updated_by=?,
+    revision=revision+1 WHERE id=1 AND revision=?
+    AND (target <=> ? OR NOT EXISTS (
+      SELECT 1 FROM drama_report r WHERE r.target=drama_report_settings.target
+      AND r.state IN ('requested','uploading','auto_uploading')
+    ))`, [
+        target,
+        cipher,
+        changed || old.paused || token ? exports.planMode.off : exports.planMode.on,
+        changed ? config_1.automaticPlan.dailyLimit : old.dailyLimit,
+        changed ? config_1.automaticPlan.intervalSeconds : old.intervalSeconds,
+        adminId,
+        input.revision,
+        target,
+    ]);
     if (!result.affectedRows)
-        throw new common_1.ConflictException('设置已变更，请重新打开设置');
+        throw new common_1.ConflictException('设置已变更或正在上传，请在上传结束后重新打开设置');
     return publicSettings(db);
 }
 exports.today = 'DATE(UTC_TIMESTAMP()+INTERVAL 8 HOUR)';
@@ -226,11 +248,13 @@ async function usage(db, s) {
         paused: s.paused,
     };
 }
-async function reserve(db, s, id) {
+async function reserve(db, s, id, automatic = false) {
     await db.startTransaction();
     try {
         const [current] = await (0, query_1.query)(db, 'SELECT revision FROM drama_report_settings WHERE id=1 FOR UPDATE');
-        if (!current || current.revision !== s.revision || s.paused) {
+        if (!current ||
+            current.revision !== s.revision ||
+            (automatic && s.paused)) {
             await db.rollbackTransaction();
             return false;
         }

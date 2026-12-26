@@ -24,7 +24,7 @@ const matches = (actual, expected) => Object.entries(expected).every(([k, v]) =>
 function verifyCategory(detail, categoryId, sourceId) {
     if (!ids(detail?.category_ids).includes(categoryId) ||
         !ids(detail?.source_category_ids).includes(sourceId))
-        throw new config_1.CategoryGap('对方详情未确认业务分类和采集分类归属，已暂停批量上报');
+        throw new config_1.CategoryGap('对方详情未确认业务分类和采集分类归属，请核实该剧的采集分类后重试');
 }
 function checkIdentity(detail, id, remark) {
     if (!detail ||
@@ -210,12 +210,16 @@ async function syncEpisodes(api, id, episodes, cp) {
 }
 async function sync(api, p, r, cp) {
     const { episodes, category } = p;
-    const drama = { ...p.drama, tag_ids: await api.tagIds(p.tags, r.tags) };
+    const { tagIds, skipped } = await api.resolveTags(p.tags, r.tags);
+    const drama = { ...p.drama, tag_ids: tagIds };
     const translation = drama.translations[0];
     if (!(await api.languages()).has(translation.language))
         throw new config_1.Pending('对方不支持语言 ' + translation.language);
     if (!(await cp.admit()))
         throw new DeferredReport();
+    const tagNote = skipped ? '已跳过 ' + skipped + ' 个缺失或重名的标签' : '';
+    if (tagNote)
+        await cp.log('tags', tagNote);
     const { sourceId, categoryId } = await api.category(category);
     await cp.save({ source_category_id: sourceId, category_id: categoryId });
     const body = { ...drama, category_ids: String(categoryId) };
@@ -291,6 +295,7 @@ async function sync(api, p, r, cp) {
         episodes.filter((e) => e.subtitles.length).length +
         ' 集，本次写入 ' +
         written +
-        ' 集');
+        ' 集' +
+        (tagNote ? '，' + tagNote : ''));
 }
 //# sourceMappingURL=sync.js.map

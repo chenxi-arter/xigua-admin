@@ -32,19 +32,24 @@ let DramaReportController = class DramaReportController {
         this.adminId(req);
         return this.reports.testSettings();
     }
+    automatic(req) {
+        this.adminId(req);
+        return this.reports.automatic();
+    }
+    changePlan(req, input) {
+        return this.reports.changePlan(input, this.adminId(req));
+    }
     list(page, state, id) {
         return this.reports.status(Math.min(10000000, Math.max(1, parseInt(page) || 1)), state || '', parseInt(id) || 0);
     }
     history(id) {
         return this.reports.history(id);
     }
-    retry(req, id) {
+    async upload(req, id, revision) {
         this.adminId(req);
-        return this.reports.retry(id);
-    }
-    resume(req) {
-        this.adminId(req);
-        return this.reports.resume();
+        const result = await this.reports.upload(id, revision);
+        void this.reports.send();
+        return result;
     }
     adminId(req) {
         if (!req.admin?.id)
@@ -78,6 +83,22 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], DramaReportController.prototype, "test", null);
 __decorate([
+    (0, common_1.Get)('automatic'),
+    (0, common_1.Header)('Cache-Control', 'no-store'),
+    __param(0, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object]),
+    __metadata("design:returntype", void 0)
+], DramaReportController.prototype, "automatic", null);
+__decorate([
+    (0, common_1.Post)('automatic'),
+    __param(0, (0, common_1.Req)()),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Object, Object]),
+    __metadata("design:returntype", void 0)
+], DramaReportController.prototype, "changePlan", null);
+__decorate([
     (0, common_1.Get)(),
     __param(0, (0, common_1.Query)('page')),
     __param(1, (0, common_1.Query)('state')),
@@ -94,20 +115,14 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], DramaReportController.prototype, "history", null);
 __decorate([
-    (0, common_1.Post)(':id/retry'),
+    (0, common_1.Post)(':id/upload'),
     __param(0, (0, common_1.Req)()),
     __param(1, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(2, (0, common_1.Body)('revision')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object, Number]),
-    __metadata("design:returntype", void 0)
-], DramaReportController.prototype, "retry", null);
-__decorate([
-    (0, common_1.Post)('resume'),
-    __param(0, (0, common_1.Req)()),
-    __metadata("design:type", Function),
-    __metadata("design:paramtypes", [Object]),
-    __metadata("design:returntype", void 0)
-], DramaReportController.prototype, "resume", null);
+    __metadata("design:paramtypes", [Object, Number, Number]),
+    __metadata("design:returntype", Promise)
+], DramaReportController.prototype, "upload", null);
 exports.DramaReportController = DramaReportController = __decorate([
     (0, common_1.UseGuards)(admin_jwt_auth_guard_1.AdminJwtAuthGuard),
     (0, common_1.Controller)('admin/drama-reports'),

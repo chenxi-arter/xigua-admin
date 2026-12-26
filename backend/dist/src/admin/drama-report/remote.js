@@ -115,31 +115,27 @@ class Remote {
         this.catalog = catalog;
         return catalog;
     }
-    async tagIds(names, overrides) {
-        if (!names.length)
-            return '';
-        const catalog = await this.tagCatalog();
+    async resolveTags(names, overrides) {
         const ids = new Set();
-        const missing = [];
-        for (const [index, name] of names.entries()) {
-            const override = Object.hasOwn(overrides, name)
-                ? overrides[name]
-                : undefined;
-            const candidates = override === undefined
-                ? [...catalog].filter(([, n]) => n === name).map(([id]) => id)
-                : catalog.has(override)
-                    ? [override]
-                    : [];
-            if (candidates.length !== 1)
-                missing.push(index + 1);
+        let skipped = 0;
+        if (!names.length)
+            return { tagIds: '', skipped };
+        const catalog = await this.tagCatalog();
+        for (const name of names) {
+            if (Object.hasOwn(overrides, name)) {
+                const id = overrides[name];
+                if (!catalog.has(id))
+                    throw new config_1.Pending('指定的标签 ID ' + id + ' 不存在，请核对 REMOTE_TAG_MAP 后重试');
+                ids.add(id);
+                continue;
+            }
+            const matches = [...catalog].filter(([, label]) => label === name);
+            if (matches.length === 1)
+                ids.add(matches[0][0]);
             else
-                ids.add(candidates[0]);
+                skipped++;
         }
-        if (missing.length)
-            throw new config_1.Pending('第 ' +
-                missing.join('、') +
-                ' 个标签缺失、重名或指定 ID 无效，请核对标签映射后重试');
-        return [...ids].join(',');
+        return { tagIds: [...ids].join(','), skipped };
     }
     async category(name) {
         if (!this.config.rules)
