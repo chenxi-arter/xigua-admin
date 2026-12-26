@@ -74,8 +74,7 @@ function prepare(s, key, r) {
         throw new config_1.Pending('封面为空，请补充公开封面地址');
     if (!allowed(s.coverUrl))
         throw new config_1.Pending('封面不在允许外发的公开地址范围内，请核对素材域名及链接参数');
-    if (!Object.hasOwn(r.contentTypes, category))
-        throw new config_1.Pending('无法确定内容类型，请核对本剧分类名称');
+    const defaultedType = !Object.hasOwn(r.contentTypes, category);
     const localLanguage = s.languageName?.trim();
     const language = (Object.hasOwn(r.languages, localLanguage)
         ? r.languages[localLanguage]
@@ -144,7 +143,7 @@ function prepare(s, key, r) {
     ].slice(0, 10);
     const drama = {
         ...r.business,
-        content_type: r.contentTypes[category],
+        content_type: defaultedType ? 1 : r.contentTypes[category],
         trailer_episode_num: episodes[episodes.length - 1].episode_no,
         orientation: s.videos[0].isVertical ? 2 : 1,
         completion_status: 2,
@@ -160,6 +159,6 @@ function prepare(s, key, r) {
             },
         ],
     };
-    return { category, drama, episodes, tags };
+    return { category, drama, episodes, tags, defaultedType };
 }
 //# sourceMappingURL=source.js.map

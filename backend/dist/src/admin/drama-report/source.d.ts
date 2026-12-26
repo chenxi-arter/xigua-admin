@@ -70,6 +70,7 @@ export declare function prepare(s: Series, key: string, r: Config['rules']): {
         }[];
     }[];
     tags: string[];
+    defaultedType: boolean;
 };
 export type Prepared = ReturnType<typeof prepare>;
 export {};
