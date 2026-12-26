@@ -21,17 +21,19 @@ const ids = (v) => {
 const matches = (actual, expected) => Object.entries(expected).every(([k, v]) => typeof v === 'number'
     ? actual?.[k] != null && Number(actual[k]) === v
     : (actual?.[k] ?? '') === v);
+const isDraft = (row) => row.status === 0 || row.status === '0';
 function verifyCategory(detail, categoryId, sourceId) {
-    if (!ids(detail?.category_ids).includes(categoryId) ||
-        !ids(detail?.source_category_ids).includes(sourceId))
-        throw new config_1.CategoryGap('对方详情未确认业务分类和采集分类归属，请核实该剧的采集分类后重试');
-}
-function checkIdentity(detail, id, remark) {
-    if (!detail ||
-        (0, remote_1.positive)(detail.id ?? detail.drama_id) !== id ||
-        detail.remark !== remark ||
-        Number(detail.source_type) !== 1)
-        throw new config_1.Pending('远端 ID、导入标记或资源模式不符，已停止写入');
+    const business = ids(detail.category_ids);
+    if (!business.includes(categoryId))
+        throw new config_1.CategoryGap('对方详情未确认业务分类 #' + categoryId + '，已停止写入');
+    if (ids(detail.source_category_ids).includes(sourceId))
+        return;
+    if (isDraft(detail) &&
+        business.length === 1 &&
+        Array.isArray(detail.source_category_ids) &&
+        detail.source_category_ids.length === 0)
+        return;
+    throw new config_1.CategoryGap('对方详情未确认采集分类 #' + sourceId + '，已停止写入');
 }
 async function locate(api, title, remark) {
     const rows = await api.list('/drama/list', { title });
@@ -43,6 +45,9 @@ async function locate(api, title, remark) {
             : row;
         if (candidate?.remark == null)
             throw new config_1.Pending('对方未返回导入标记，无法判重');
+        if (candidate !== row &&
+            (0, remote_1.positive)(candidate.id ?? candidate.drama_id) !== id)
+            throw new config_1.Pending('列表与详情的剧集 ID 不一致，已停止写入');
         if (candidate.remark === remark)
             found.push(id);
     }
@@ -50,11 +55,36 @@ async function locate(api, title, remark) {
         throw new config_1.Pending('多个远端短剧使用相同导入标记');
     return found[0];
 }
+async function verifiedDetail(api, id, drama, locatedTitle) {
+    const detail = await api.call('/drama/detail', undefined, { id });
+    if (!detail || (0, remote_1.positive)(detail.id ?? detail.drama_id) !== id)
+        throw new config_1.Pending('远端详情 ID 不符，已停止写入');
+    if (Number(detail.source_type) !== 1)
+        throw new config_1.Pending('远端资源模式不是通用视频，已停止写入');
+    if (detail.remark != null && detail.remark !== drama.remark)
+        throw new config_1.Pending('远端详情的导入标记不符，已停止写入');
+    const translation = drama.translations[0];
+    if (locatedTitle !== undefined || detail.remark == null) {
+        const title = locatedTitle ?? translation.title;
+        if (!Array.isArray(detail.translations) ||
+            !detail.translations.some((t) => t.language === translation.language &&
+                t.title === title &&
+                Number(t.is_displayed) === 1 &&
+                t.cover_url === translation.cover_url))
+            throw new config_1.Pending('同标记短剧标题、展示语言或封面不符，请核对');
+        if (locatedTitle === undefined &&
+            (await locate(api, title, drama.remark)) !== id)
+            throw new config_1.Pending('列表导入标记与已记录的远端 ID 不一致，已停止写入');
+    }
+    return detail;
+}
 function fullAccess(detail, last) {
-    const free = positiveInteger(detail.trailer_episode_num);
-    return (free >= last &&
+    const trial = detail.trial_enabled;
+    return (positiveInteger(detail.trailer_episode_num) >= last &&
         (detail.is_vip_only === 0 || detail.is_vip_only === '0') &&
-        (detail.trial_enabled === 0 || detail.trial_enabled === '0') &&
+        (trial === 0 ||
+            trial === '0' ||
+            (isDraft(detail) && (trial === 1 || trial === '1'))) &&
         positiveInteger(detail.price_per_episode) > 0);
 }
 function positiveInteger(value) {
@@ -72,7 +102,6 @@ function sameDrama(detail, drama) {
             completion_status,
             source_type,
             content_type,
-            remark: drama.remark,
         }) &&
         ids(tag_ids).length === ids(detail.tag_ids).length &&
         ids(tag_ids).every((id) => ids(detail.tag_ids).includes(id)) &&
@@ -189,8 +218,19 @@ async function syncEpisodes(api, id, episodes, cp) {
     const summary = await api.call('/drama/episode-subtitle-list', undefined, {
         drama_id: id,
     });
-    if (!Array.isArray(summary?.missing_episode_nos) ||
-        summary.missing_episode_nos.length)
+    if (!summary || (summary.drama_id != null && Number(summary.drama_id) !== id))
+        throw new config_1.RemoteFailure('分集汇总未返回或剧集 ID 不符');
+    const missing = summary.missing_episode_nos;
+    if (missing === null) {
+        if (!Array.isArray(summary.list))
+            throw new config_1.RemoteFailure('未返回分集汇总列表');
+        const numbers = new Set(summary.list.map((item) => Number(item?.episode_no)));
+        if (Number(summary.drama_id) !== id ||
+            summary.list.length !== episodes.length ||
+            episodes.some((e) => !numbers.has(e.episode_no)))
+            throw new config_1.RemoteFailure('分集汇总未覆盖全部集号');
+    }
+    else if (!Array.isArray(missing) || missing.length)
         throw new config_1.RemoteFailure('缺集检查未通过');
     if (Array.isArray(summary.list)) {
         for (const item of summary.list) {
@@ -224,6 +264,7 @@ async function sync(api, p, r, cp) {
     await cp.save({ source_category_id: sourceId, category_id: categoryId });
     const body = { ...drama, category_ids: String(categoryId) };
     let id = cp.drama_id ? (0, remote_1.positive)(cp.drama_id) : null;
+    let detail;
     if (!id) {
         const title = cp.lookup_title || translation.title;
         id = await locate(api, title, drama.remark);
@@ -240,19 +281,13 @@ async function sync(api, p, r, cp) {
         }
         if (!id)
             throw new config_1.Pending('建档结果未知，需确认远端记录后恢复，未重复创建');
-        const found = await api.call('/drama/detail', undefined, { id });
-        checkIdentity(found, id, drama.remark);
-        if (!found.translations?.some((t) => t.language === translation.language &&
-            t.title === title &&
-            Number(t.is_displayed) === 1 &&
-            t.cover_url === translation.cover_url))
-            throw new config_1.Pending('同标记短剧标题或封面不符，请核对');
+        detail = await verifiedDetail(api, id, drama, title);
         await cp.save({ drama_id: id });
         await cp.log('draft', '已定位远端短剧 ' + id);
     }
-    const load = () => api.call('/drama/detail', undefined, { id });
-    let detail = await load();
-    checkIdentity(detail, id, drama.remark);
+    else {
+        detail = await verifiedDetail(api, id, drama);
+    }
     const changed = !sameDrama(detail, drama) || !ids(detail.category_ids).includes(categoryId);
     if (changed && r.updatePath) {
         if (detail.translations?.length !== 1 ||
@@ -269,8 +304,7 @@ async function sync(api, p, r, cp) {
             online_at: detail.online_at,
             offline_at: detail.offline_at,
         });
-        detail = await load();
-        checkIdentity(detail, id, drama.remark);
+        detail = await verifiedDetail(api, id, drama);
     }
     if (cp.drama_id &&
         ids(detail.category_ids).length &&
@@ -278,11 +312,10 @@ async function sync(api, p, r, cp) {
         throw new config_1.Pending('主剧分类变更未生效，请确认对方分类更新能力');
     verifyCategory(detail, categoryId, sourceId);
     if (!fullAccess(detail, drama.trailer_episode_num))
-        throw new config_1.Pending('对方未确认全集免费、非 VIP 和关闭试看，请检查免费集数、单集价格及主剧更新权限，未写入分集');
+        throw new config_1.Pending('免费设置未通过核验，请检查免费集数、VIP、试看和单集价格，未写入分集');
     const written = await syncEpisodes(api, id, episodes, cp);
     if (written) {
-        detail = await load();
-        checkIdentity(detail, id, drama.remark);
+        detail = await verifiedDetail(api, id, drama);
         verifyCategory(detail, categoryId, sourceId);
         if (!fullAccess(detail, drama.trailer_episode_num))
             throw new config_1.Pending('分集写入后免费设置回查不一致，请核对免费集数、VIP 和试看开关');
@@ -296,6 +329,12 @@ async function sync(api, p, r, cp) {
         ' 集，本次写入 ' +
         written +
         ' 集' +
+        (!ids(detail.source_category_ids).includes(sourceId)
+            ? '，业务分类已核对，草稿未直接关联采集分类'
+            : '') +
+        (Number(detail.trial_enabled) === 1
+            ? '，对方试看开启，免费范围覆盖全集'
+            : '') +
         (p.defaultedType ? '，分类「' + category + '」未映射，已按短剧上报' : '') +
         (tagNote ? '，' + tagNote : ''));
 }
