@@ -104,10 +104,7 @@ async function settings(db) {
     const target = row.target ?? fallback.target;
     const base = storedBase(row, target);
     const configuredPlan = (row.paused === exports.planMode.on || row.paused === exports.planMode.off) &&
-        row.daily_limit >= 1 &&
-        row.daily_limit <= 30 &&
-        row.interval_seconds >= 60 &&
-        row.interval_seconds <= 86400;
+        (0, config_1.validPlan)(row.daily_limit, row.interval_seconds);
     return {
         base,
         target,
@@ -132,7 +129,7 @@ function credentials(s) {
                 (0, receiver_1.manualBase)(s.base) !== s.base)))
         throw new common_1.BadRequestException('请核对上报地址、服务器允许列表和加密密钥');
     if (!s.cipher)
-        throw new common_1.BadRequestException('请在上报设置中配置令牌');
+        throw new common_1.BadRequestException('请在接收方设置中配置令牌');
     try {
         const value = s.cipher.startsWith('v2.')
             ? s.cipher.split('.')[2]
@@ -248,7 +245,7 @@ async function usage(db, s) {
         paused: s.paused,
     };
 }
-async function reserve(db, s, id, automatic = false) {
+async function reserve(db, s, id, automatic) {
     await db.startTransaction();
     try {
         const [current] = await (0, query_1.query)(db, 'SELECT revision FROM drama_report_settings WHERE id=1 FOR UPDATE');
@@ -257,6 +254,10 @@ async function reserve(db, s, id, automatic = false) {
             (automatic && s.paused)) {
             await db.rollbackTransaction();
             return false;
+        }
+        if (!automatic) {
+            await db.commitTransaction();
+            return true;
         }
         const result = await (0, query_1.query)(db, `INSERT INTO drama_report_daily(target,report_day,series_id,started_utc)
       SELECT ?,${exports.today},?,UTC_TIMESTAMP(3) FROM DUAL

@@ -49,11 +49,17 @@ export declare class DramaReportController {
     }>;
     test(req: AdminRequest): Promise<{
         languages: number;
+        languageCodes: string[];
         tags: number;
     }>;
     automatic(req: AdminRequest): Promise<{
         revision: number;
         configured: boolean;
+        limits: {
+            readonly maxDaily: 10000;
+            readonly minInterval: 10;
+            readonly maxInterval: 86400;
+        };
         base: string;
         scope: string;
         enabled: boolean;
@@ -76,6 +82,11 @@ export declare class DramaReportController {
     changePlan(req: AdminRequest, input: PlanInput): Promise<{
         revision: number;
         configured: boolean;
+        limits: {
+            readonly maxDaily: 10000;
+            readonly minInterval: 10;
+            readonly maxInterval: 86400;
+        };
         base: string;
         scope: string;
         enabled: boolean;
@@ -95,7 +106,18 @@ export declare class DramaReportController {
             next_scan: string | null;
         };
     }>;
-    list(page: string, state: string, id: string): Promise<{
+    list(page: string, state: string, id: string, view?: string, keyword?: string): Promise<{
+        counts: {
+            [k: string]: number;
+        };
+        total: number;
+        rows: Record<string, unknown>[];
+        revision: number;
+        warning: string;
+        enabled: boolean;
+        scope: string;
+        scan: null;
+    } | {
         revision: number;
         warning: string;
         quota: {

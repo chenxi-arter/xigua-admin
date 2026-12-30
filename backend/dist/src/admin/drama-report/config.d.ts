@@ -11,6 +11,12 @@ export declare const automaticPlan: {
     dailyLimit: number;
     intervalSeconds: number;
 };
+export declare const planLimits: {
+    readonly maxDaily: 10000;
+    readonly minInterval: 10;
+    readonly maxInterval: 86400;
+};
+export declare function validPlan(daily: number, interval: number): boolean;
 export declare function reportMediaHosts(): string[];
 export declare function destination(): {
     base: string;

@@ -49,7 +49,11 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
             const remote = new remote_1.Remote((0, settings_1.credentials)(await (0, settings_1.settings)(this.db)));
             const languages = await remote.languages();
             const tags = await remote.tagCatalog();
-            return { languages: languages.size, tags: tags.size };
+            return {
+                languages: languages.size,
+                languageCodes: [...languages],
+                tags: tags.size,
+            };
         }
         catch (e) {
             throw new common_1.BadRequestException(e instanceof config_1.RemoteFailure
@@ -110,7 +114,7 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
             await db.query('SELECT id FROM drama_report_settings WHERE id=1 FOR UPDATE');
             const s = await (0, settings_1.settings)(db);
             if (!s.enabled)
-                throw new common_1.BadRequestException('请先在剧集上报中保存接收方地址和令牌');
+                throw new common_1.BadRequestException('请先在接收方设置中保存接收方地址和令牌');
             if (s.revision !== revision)
                 throw new common_1.ConflictException('接收方设置已更改，请刷新后重试');
             if (s.scope !== 'all' && +s.scope !== id)
@@ -131,12 +135,6 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
             const [series] = await (0, query_1.query)(db, 'SELECT id FROM series WHERE id=? AND is_completed=1 AND is_active=1 AND deleted_at IS NULL', [id]);
             if (!series)
                 throw new common_1.BadRequestException('只能上传已完结、已启用且未删除的剧集');
-            const quota = await (0, settings_1.usage)(db, s);
-            if (quota.used >= s.dailyLimit) {
-                const [used] = await (0, query_1.query)(db, `SELECT series_id FROM drama_report_daily WHERE target=? AND report_day=${settings_1.today} AND series_id=?`, [s.target, id]);
-                if (!used)
-                    throw new common_1.BadRequestException('今日上传额度已用完，请明天再试');
-            }
             await db.query(`INSERT INTO drama_report(target,series_id,import_key,fingerprint,state,message)
         VALUES (?,?,?,?,'requested','等待上传')
         ON DUPLICATE KEY UPDATE state='requested',message='等待上传',next_try=NOW(),failures=0`, [s.target, id, (0, node_crypto_1.randomUUID)(), (0, config_1.digest)(null)]);
@@ -160,12 +158,12 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
           WHERE target=? AND series_id=? AND state='auto_uploading'`, [s.target, active.series_id]);
             }
             let job = active?.state === 'auto_uploading' ? undefined : active;
-            if (!job && s.paused)
-                return;
-            const quota = await (0, settings_1.usage)(db, s);
-            if (quota.waitSeconds > 0)
-                return;
             if (!job) {
+                if (s.paused)
+                    return;
+                const quota = await (0, settings_1.usage)(db, s);
+                if (quota.waitSeconds > 0)
+                    return;
                 const id = await (0, automatic_1.claimAutomatic)(db, s, quota.used >= s.dailyLimit);
                 if (!id)
                     return;
@@ -242,7 +240,7 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
             if (error instanceof sync_1.DeferredReport) {
                 await save({
                     state: automatic ? 'queued' : 'pending',
-                    message: automatic ? '等待自动上报' : '额度或配置已变更，请重新上传',
+                    message: automatic ? '等待自动上报' : '配置已变更，请重新上报',
                 });
                 return;
             }
@@ -278,7 +276,44 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
             ], checkedAt);
         }
     }
-    async status(pageNo, state, seriesId) {
+    async manualList(s, page, state, seriesId, keyword) {
+        const args = [s.target];
+        let from = `FROM series s LEFT JOIN drama_report r ON r.series_id=s.id AND r.target=?
+      WHERE s.is_completed=1 AND s.is_active=1 AND s.deleted_at IS NULL`;
+        if (s.scope !== 'all') {
+            from += ' AND s.id=?';
+            args.push(Number(s.scope));
+        }
+        if (seriesId) {
+            from += ' AND s.id=?';
+            args.push(seriesId);
+        }
+        else if (keyword) {
+            from += ' AND LOCATE(?,s.title)>0';
+            args.push(keyword);
+        }
+        const status = "COALESCE(r.state,'unreported')";
+        const groups = await this.db.query('SELECT ' +
+            status +
+            ' AS state, COUNT(*) n ' +
+            from +
+            ' GROUP BY ' +
+            status, args);
+        const counts = Object.fromEntries(groups.map((g) => [g.state, Number(g.n)]));
+        const total = groups.reduce((sum, g) => (!state || state === g.state ? sum + Number(g.n) : sum), 0);
+        if (state) {
+            from += ' AND ' + status + '=?';
+            args.push(state);
+        }
+        const rows = await this.db.query(`SELECT s.id series_id,s.title,r.drama_id,COALESCE(NULLIF(r.episode_count,0),s.total_episodes,0) episode_count,
+       ${status} AS state,r.message,r.failures,r.next_try,r.updated_at ${from}
+       ORDER BY (r.state IN ('requested','uploading','auto_uploading')) DESC,r.updated_at DESC,s.id DESC
+       LIMIT 20 OFFSET ?`, [...args, (page - 1) * 20]);
+        for (const row of rows)
+            row.episode_count = Number(row.episode_count);
+        return { counts, total, rows };
+    }
+    async status(pageNo, state, seriesId, keyword) {
         const { scope } = (0, config_1.destination)();
         let warning = '';
         const result = {
@@ -309,6 +344,13 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
                                     ? error.message
                                     : '请检查上报配置';
                 }
+            if (keyword !== undefined)
+                return {
+                    ...result,
+                    revision: s.revision,
+                    warning,
+                    ...(await this.manualList(s, pageNo, state, seriesId, keyword)),
+                };
             const quota = await (0, settings_1.usage)(this.db, s);
             const [scan] = await this.db.query(`SELECT last_id,completed_at,next_scan,blocked,JSON_UNQUOTE(JSON_EXTRACT(cursor_json,'$.stage')) AS stage FROM drama_report_scan WHERE target=?`, [target]);
             const groups = await this.db.query('SELECT state,COUNT(*) n FROM drama_report WHERE target=? GROUP BY state', [target]);

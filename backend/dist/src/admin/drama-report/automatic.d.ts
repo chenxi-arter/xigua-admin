@@ -11,6 +11,11 @@ export type PlanInput = {
 export declare function automaticStatus(db: Db): Promise<{
     revision: number;
     configured: boolean;
+    limits: {
+        readonly maxDaily: 10000;
+        readonly minInterval: 10;
+        readonly maxInterval: 86400;
+    };
     base: string;
     scope: string;
     enabled: boolean;
@@ -33,6 +38,11 @@ export declare function automaticStatus(db: Db): Promise<{
 export declare function savePlan(db: DataSource, input: PlanInput, admin: number): Promise<{
     revision: number;
     configured: boolean;
+    limits: {
+        readonly maxDaily: 10000;
+        readonly minInterval: 10;
+        readonly maxInterval: 86400;
+    };
     base: string;
     scope: string;
     enabled: boolean;

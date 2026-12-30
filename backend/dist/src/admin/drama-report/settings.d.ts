@@ -76,4 +76,4 @@ export declare function usage(db: Db, s: Settings): Promise<{
     waitSeconds: number;
     paused: boolean;
 }>;
-export declare function reserve(db: QueryRunner, s: Settings, id: number, automatic?: boolean): Promise<boolean>;
+export declare function reserve(db: QueryRunner, s: Settings, id: number, automatic: boolean): Promise<boolean>;

@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.automaticPlan = exports.digest = exports.CategoryGap = exports.StopBatch = exports.RemoteFailure = exports.Pending = void 0;
+exports.planLimits = exports.automaticPlan = exports.digest = exports.CategoryGap = exports.StopBatch = exports.RemoteFailure = exports.Pending = void 0;
+exports.validPlan = validPlan;
 exports.reportMediaHosts = reportMediaHosts;
 exports.destination = destination;
 exports.connection = connection;
@@ -20,7 +21,20 @@ class CategoryGap extends Pending {
 exports.CategoryGap = CategoryGap;
 const digest = (value) => (0, node_crypto_1.createHash)('sha256').update(JSON.stringify(value)).digest('hex');
 exports.digest = digest;
-exports.automaticPlan = { dailyLimit: 30, intervalSeconds: 60 };
+exports.automaticPlan = { dailyLimit: 300, intervalSeconds: 60 };
+exports.planLimits = {
+    maxDaily: 10000,
+    minInterval: 10,
+    maxInterval: 86400,
+};
+function validPlan(daily, interval) {
+    return (Number.isInteger(daily) &&
+        daily >= 1 &&
+        daily <= exports.planLimits.maxDaily &&
+        Number.isInteger(interval) &&
+        interval >= exports.planLimits.minInterval &&
+        interval <= exports.planLimits.maxInterval);
+}
 function reportMediaHosts() {
     const configured = process.env.DRAMA_REPORT_MEDIA_HOSTS?.trim();
     if (configured)

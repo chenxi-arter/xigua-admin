@@ -39,8 +39,12 @@ let DramaReportController = class DramaReportController {
     changePlan(req, input) {
         return this.reports.changePlan(input, this.adminId(req));
     }
-    list(page, state, id) {
-        return this.reports.status(Math.min(10000000, Math.max(1, parseInt(page) || 1)), state || '', parseInt(id) || 0);
+    list(page, state, id, view, keyword) {
+        return this.reports.status(Math.min(10000000, Math.max(1, parseInt(page) || 1)), state || '', parseInt(id) || 0, view === 'manual'
+            ? typeof keyword === 'string'
+                ? keyword.trim().slice(0, 100)
+                : ''
+            : undefined);
     }
     history(id) {
         return this.reports.history(id);
@@ -103,8 +107,10 @@ __decorate([
     __param(0, (0, common_1.Query)('page')),
     __param(1, (0, common_1.Query)('state')),
     __param(2, (0, common_1.Query)('seriesId')),
+    __param(3, (0, common_1.Query)('view')),
+    __param(4, (0, common_1.Query)('keyword')),
     __metadata("design:type", Function),
-    __metadata("design:paramtypes", [String, String, String]),
+    __metadata("design:paramtypes", [String, String, String, String, String]),
     __metadata("design:returntype", void 0)
 ], DramaReportController.prototype, "list", null);
 __decorate([

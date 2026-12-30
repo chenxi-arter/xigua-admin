@@ -28,6 +28,7 @@ async function automaticStatus(db) {
     return {
         revision: s.revision,
         configured: s.enabled,
+        limits: config_1.planLimits,
         base: s.base,
         scope: s.scope,
         enabled: s.enabled && !s.paused,
@@ -42,13 +43,14 @@ async function savePlan(db, input, admin) {
     if (!input ||
         typeof input.enabled !== 'boolean' ||
         !Number.isInteger(input.revision) ||
-        !Number.isInteger(input.dailyLimit) ||
-        input.dailyLimit < 1 ||
-        input.dailyLimit > 30 ||
-        !Number.isInteger(input.intervalSeconds) ||
-        input.intervalSeconds < 60 ||
-        input.intervalSeconds > 86400)
-        throw new common_1.BadRequestException('每日额度应为 1 至 30 部，间隔应为 60 至 86400 秒');
+        !(0, config_1.validPlan)(input.dailyLimit, input.intervalSeconds))
+        throw new common_1.BadRequestException('每日额度应为 1 至 ' +
+            config_1.planLimits.maxDaily +
+            ' 部，间隔应为 ' +
+            config_1.planLimits.minInterval +
+            ' 至 ' +
+            config_1.planLimits.maxInterval +
+            ' 秒');
     await db.transaction(async (tx) => {
         await tx.query('SELECT id FROM drama_report_settings WHERE id=1 FOR UPDATE');
         const s = await (0, settings_1.settings)(tx);

@@ -153,7 +153,7 @@ function readEpisode(row, no, id, readOnlyWithoutSubs = false) {
     });
     return subs;
 }
-async function syncEpisodes(api, id, episodes, cp) {
+async function syncEpisodes(api, id, episodes, cp, usedFallback) {
     const list = async () => {
         const rows = await api.list('/drama-episode/list', { drama_id: id });
         const map = new Map();
@@ -182,6 +182,10 @@ async function syncEpisodes(api, id, episodes, cp) {
             const previous = row
                 ? readEpisode(old, no, id, unchangedVideo && !e.subtitles.length)
                 : [];
+            if (usedFallback &&
+                e.subtitles.some((sub) => previous.some((oldSub) => oldSub.language === sub.language &&
+                    oldSub.subtitle_url !== sub.subtitle_url)))
+                throw new config_1.Pending('第 ' + no + ' 集已有其他字幕使用默认语言，未自动覆盖，请核对');
             const subtitles = [
                 ...e.subtitles,
                 ...previous.filter((s) => !e.subtitles.some((t) => t.language === s.language)),
@@ -257,11 +261,62 @@ async function syncEpisodes(api, id, episodes, cp) {
     }
     return written;
 }
-async function sync(api, p, r, cp) {
+function supportedCode(wanted, options) {
+    if (options.has(wanted))
+        return wanted;
+    const normalize = (code) => code.trim().toLowerCase().replace(/_/g, '-');
+    const key = normalize(wanted);
+    const candidates = [key];
+    if (['ja', 'ja-jp', 'jp', 'jpn'].includes(key))
+        candidates.push('ja', 'ja-jp', 'jp', 'jpn');
+    if (key === 'zh')
+        candidates.push('zh-hans', 'zh-cn', 'zh-hans-cn');
+    for (const candidate of candidates) {
+        const found = [...options].find((code) => normalize(code) === candidate);
+        if (found)
+            return found;
+    }
+}
+function prepareLanguage(p, fallback, options) {
+    const translation = p.drama.translations[0];
+    const wanted = translation.language;
+    const matched = supportedCode(wanted, options);
+    const language = matched ??
+        (/^(ja([-_]jp)?|jp|jpn)$/i.test(wanted)
+            ? supportedCode(fallback, options)
+            : undefined);
+    if (!language) {
+        const codes = [...options].slice(0, 8).join('、');
+        throw new config_1.Pending('对方不支持语言 ' + wanted + '，请检查上报语言设置。可用编码有 ' + codes);
+    }
+    if (wanted === language)
+        return { prepared: p, note: '', usedFallback: false };
+    const filtered = !matched && !!p.languageTag;
+    const note = (filtered ? '已过滤日语标签，' : '') +
+        '剧名、简介和字幕的语言标记从 ' +
+        wanted +
+        ' 改为 ' +
+        language;
+    return {
+        prepared: {
+            ...p,
+            tags: filtered ? p.tags.filter((name) => name !== p.languageTag) : p.tags,
+            drama: { ...p.drama, translations: [{ ...translation, language }] },
+            episodes: p.episodes.map((e) => ({
+                ...e,
+                subtitles: e.subtitles.map((sub) => sub.language === wanted ? { ...sub, language } : sub),
+            })),
+        },
+        note,
+        usedFallback: !matched,
+    };
+}
+async function sync(api, input, r, cp) {
+    const { prepared: p, note, usedFallback, } = prepareLanguage(input, r.language, await api.languages());
+    if (note)
+        await cp.log('language', note);
     const { episodes, category } = p;
     const translation = p.drama.translations[0];
-    if (!(await api.languages()).has(translation.language))
-        throw new config_1.Pending('对方不支持语言 ' + translation.language);
     if (!(await cp.admit()))
         throw new DeferredReport();
     const { sourceId, categoryId } = await api.category(category);
@@ -328,7 +383,7 @@ async function sync(api, p, r, cp) {
         throw new config_1.Pending('主剧标签与本地不一致，请核对远端标签或更新接口，未写入分集');
     if (!sameDrama(detail, drama))
         throw new config_1.Pending('主剧资料不一致，请确认对方更新接口或手动修正，未写入分集');
-    const written = await syncEpisodes(api, id, episodes, cp);
+    const written = await syncEpisodes(api, id, episodes, cp, usedFallback);
     if (written) {
         detail = await verifiedDetail(api, id, drama);
         verifyCategory(detail, categoryId, sourceId);
@@ -353,6 +408,7 @@ async function sync(api, p, r, cp) {
             ? '，对方试看开启，免费范围覆盖全集'
             : '') +
         (p.defaultedType ? '，分类「' + category + '」未映射，已按短剧上报' : '') +
-        (expectedTags.size ? '，已核验 ' + expectedTags.size + ' 个标签' : ''));
+        (expectedTags.size ? '，已核验 ' + expectedTags.size + ' 个标签' : '') +
+        (note ? '，' + note : ''));
 }
 //# sourceMappingURL=sync.js.map

@@ -171,6 +171,16 @@ function prepare(s, key, r) {
             },
         ],
     };
-    return { category, drama, episodes, tags: [...tags], defaultedType };
+    const languageTag = [...s.tags, s.regionName, s.yearName, s.statusName].some((v) => v?.trim() === localLanguage)
+        ? undefined
+        : localLanguage;
+    return {
+        category,
+        drama,
+        episodes,
+        tags: [...tags],
+        languageTag,
+        defaultedType,
+    };
 }
 //# sourceMappingURL=source.js.map

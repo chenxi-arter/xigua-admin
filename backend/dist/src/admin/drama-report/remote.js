@@ -100,7 +100,9 @@ class Remote {
         const list = Array.isArray(data) ? data : data?.languages || data?.list;
         if (!Array.isArray(list) || !list.length)
             throw new config_1.RemoteFailure('对方语言列表异常');
-        const codes = new Set(list.map((v) => v.short_code).filter(Boolean));
+        const codes = new Set(list
+            .map((v) => typeof v?.short_code === 'string' ? v.short_code.trim() : '')
+            .filter((v) => /^[a-zA-Z0-9_-]{1,32}$/.test(v)));
         if (!codes.size)
             throw new config_1.RemoteFailure('未返回可识别的语言编码');
         this.codes = codes;
