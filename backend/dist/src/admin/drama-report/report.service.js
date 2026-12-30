@@ -214,17 +214,25 @@ let DramaReportService = DramaReportService_1 = class DramaReportService {
                 drama_id: job.drama_id ? Number(job.drama_id) : null,
                 lookup_title: job.lookup_title,
                 admit: () => (0, settings_1.reserve)(db, policy, Number(job.series_id), automatic),
+                beforePublish: async () => {
+                    const [latest] = await (0, source_1.loadSeries)(db, [Number(job.series_id)]);
+                    if (!latest)
+                        throw new config_1.Pending('本地已停用、删除或未完结，未上架');
+                    if ((0, config_1.digest)([latest, c.rules]) !== signature)
+                        throw new config_1.Pending('上传期间本地资料或已发布分集有变，未上架，请重新上报');
+                },
                 save,
                 log: async (event, note, episode, fingerprint) => {
                     await log(event, note, episode, fingerprint);
                     if (event === 'draft' ||
+                        event === 'publishing' ||
                         ((event === 'sent' || event === 'verified') &&
                             episode &&
                             (episode === 1 ||
                                 episode % 5 === 0 ||
                                 episode === prepared.episodes.length))) {
                         await save({
-                            message: event === 'draft'
+                            message: event === 'draft' || event === 'publishing'
                                 ? note
                                 : (event === 'sent' ? '已提交至第 ' : '已核验至第 ') +
                                     episode +

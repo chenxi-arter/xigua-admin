@@ -5,6 +5,7 @@ export declare class DeferredReport extends Error {
 }
 export interface Checkpoint {
     admit: () => Promise<boolean>;
+    beforePublish: () => Promise<void>;
     drama_id: number | null;
     lookup_title: string | null;
     save: (patch: Record<string, number | string>) => Promise<void>;

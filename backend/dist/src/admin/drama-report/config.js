@@ -89,7 +89,8 @@ function configuration(current) {
         throw new Error('请检查原有上报范围配置');
     const updatePath = env.REMOTE_DRAMA_UPDATE_PATH || '';
     if (updatePath &&
-        (!/^\/drama\/[\w-]+$/.test(updatePath) || updatePath === '/drama/create'))
+        (!/^\/drama\/[\w-]+$/.test(updatePath) ||
+            /^\/drama\/(create|status)$/i.test(updatePath)))
         throw new Error('主剧更新路径无效');
     const extraTypes = JSON.parse(env.REMOTE_CONTENT_TYPE_MAP?.trim() || '{}');
     if (!extraTypes ||
