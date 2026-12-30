@@ -15,6 +15,7 @@ export type RemoteRow = Record<string, unknown> & {
     }[];
 };
 export declare function positive(value: unknown): number;
+export declare function isTagId(value: unknown): value is number;
 export declare class Remote {
     private readonly config;
     constructor(config: Pick<Config, 'base' | 'token'> & {
@@ -25,12 +26,10 @@ export declare class Remote {
     list(path: string, params: Record<string, string | number>): Promise<RemoteRow[]>;
     private codes?;
     languages(): Promise<Set<string>>;
-    private catalog?;
     tagCatalog(): Promise<Map<number, string>>;
-    resolveTags(names: string[], overrides: Record<string, number>): Promise<{
-        tagIds: string;
-        skipped: number;
-    }>;
+    private findTag;
+    private createTag;
+    resolveTags(names: string[], overrides: Record<string, number>, record: (name: string, id: number) => Promise<void>): Promise<Set<number>>;
     category(name: string): Promise<{
         sourceId: number;
         categoryId: number;

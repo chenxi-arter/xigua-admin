@@ -126,6 +126,9 @@ function configuration(current) {
         ...JSON.parse(env.REMOTE_LANGUAGE_MAP || '{}'),
     };
     if (!tags ||
+        typeof tags !== 'object' ||
+        Array.isArray(tags) ||
+        Object.keys(tags).some((name) => !name.trim() || name.trim() !== name) ||
         Object.values(tags).some((id) => !Number.isSafeInteger(id) || id <= 0) ||
         Object.values(languages).some((v) => typeof v !== 'string' || !v.trim()))
         throw new Error('请检查标签或语言映射');

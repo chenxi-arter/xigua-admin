@@ -136,11 +136,23 @@ function prepare(s, key, r) {
     }).sort((a, b) => a.episode_no - b.episode_no);
     if (episodes.some((e, i) => e.episode_no !== i + 1))
         throw new config_1.Pending('集号须从 1 开始且连续');
-    const tags = [
-        ...new Set([...s.tags, s.regionName, s.languageName, s.yearName, s.statusName]
-            .map((v) => v?.trim())
-            .filter(Boolean)),
-    ].slice(0, 10);
+    const tags = new Set();
+    for (const value of [
+        ...s.tags,
+        s.regionName,
+        s.languageName,
+        s.yearName,
+        s.statusName,
+    ]) {
+        if (value == null)
+            continue;
+        const name = value.trim();
+        if (!name)
+            throw new config_1.Pending('标签名称不能为空，请检查筛选项');
+        if ([...name].length > 50)
+            throw new config_1.Pending('标签名称超过 50 字，请检查筛选项');
+        tags.add(name);
+    }
     const drama = {
         ...r.business,
         content_type: defaultedType ? 1 : r.contentTypes[category],
@@ -159,6 +171,6 @@ function prepare(s, key, r) {
             },
         ],
     };
-    return { category, drama, episodes, tags, defaultedType };
+    return { category, drama, episodes, tags: [...tags], defaultedType };
 }
 //# sourceMappingURL=source.js.map
